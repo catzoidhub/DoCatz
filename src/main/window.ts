@@ -136,6 +136,12 @@ export const mainWindow = () => (win && !win.isDestroyed() ? win : null);
 const item = (label: string, command: AppCommand, accelerator?: string, extra: Partial<MenuItemConstructorOptions> = {}): MenuItemConstructorOptions => ({ label, accelerator, click: () => (openWindow(), send(command)), ...extra });
 const sep: MenuItemConstructorOptions = { type: 'separator' };
 
+/** Windows / Linux's Exit (☰ menu, Ctrl+Q on Linux): DoCatz's own quit, which installs a downloaded Linux .deb first. */
+let quitHandler: () => void = () => app.quit();
+export function setQuitHandler(fn: () => void): void {
+  quitHandler = fn;
+}
+
 let updateLabel = 'Check for Updates…';
 export function setUpdateLabel(label: string): void {
   if (label === updateLabel) return;
@@ -153,7 +159,7 @@ function template(): MenuItemConstructorOptions[] {
     {
       label: 'File',
       submenu: overlay
-        ? [item('Open Compose File…', 'openCompose', 'CmdOrCtrl+O'), sep, item('Settings…', 'settings', 'CmdOrCtrl+,'), sep, { role: 'quit', label: 'Exit' }]
+        ? [item('Open Compose File…', 'openCompose', 'CmdOrCtrl+O'), sep, item('Settings…', 'settings', 'CmdOrCtrl+,'), sep, { label: 'Exit', accelerator: process.platform === 'linux' ? 'Ctrl+Q' : undefined, click: () => quitHandler() }]
         : [item('Open Compose File…', 'openCompose', 'CmdOrCtrl+O'), sep, { role: 'close' }],
     },
     { label: 'Edit', submenu: [{ role: 'undo' }, { role: 'redo' }, sep, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'delete' }, { role: 'selectAll' }, sep, item('Find…', 'find', 'CmdOrCtrl+F')] },

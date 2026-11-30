@@ -47,7 +47,7 @@ import { installId, Updater } from './updater';
 import { Reviews } from './reviews';
 import { HeardFrom } from './heardfrom';
 import { K8s } from './k8s';
-import { appMenuPopup, applyMenu, mainWindow, menuKey, menuShortcuts, onWindowClosed, openWindow, setUpdateLabel } from './window';
+import { appMenuPopup, applyMenu, mainWindow, menuKey, menuShortcuts, onWindowClosed, openWindow, setQuitHandler, setUpdateLabel } from './window';
 
 /**
  * DoCatz — a fast, light Docker engine and container manager, the fourth Catzoid app. Standalone; next to DevCatz,
@@ -88,7 +88,7 @@ const tray = new DocatzTray({
   open: (route) => openWindow(route),
   start: () => void engine.start().catch((e) => console.warn('engine start:', (e as Error).message)),
   stop: () => void engine.stop().catch((e) => console.warn('engine stop:', (e as Error).message)),
-  quit: () => app.quit(),
+  quit: () => void quitFromUser(),
 });
 let containers: DcContainer[] = [];
 const ai = new AskAi({ containers: () => ops.listContainers(domains.urlFor), container: (id) => ops.containerDetail(id, domains.urlFor), engine: () => engine.state() });
@@ -208,6 +208,15 @@ app.on('window-all-closed', () => undefined);
  * Restarts DoCatz (the helper switched, Standard ⇄ Lite). An AppImage runs from a /tmp mount that goes with this process:
  * relaunching that path brought nothing back (Linux VM, 2026-11-18) — the AppImage file itself is started instead.
  */
+/**
+ * DoCatz's own Quit (the ☰ menu's Exit / Ctrl+Q, the tray): a Linux .deb update that was downloaded installs first (one
+ * password). Never from 'before-quit': Electron turns a SIGTERM (logout, shutdown) into one on Linux.
+ */
+async function quitFromUser(): Promise<void> {
+  await updater.installOnQuitDeb();
+  app.quit();
+}
+
 function relaunchDoCatz(extra: string[] = []): void {
   if (process.env.APPIMAGE) relaunchAppImage(process.env.APPIMAGE);
   else app.relaunch(extra.length ? { args: [...process.argv.slice(1).filter((a) => !extra.includes(a)), ...extra] } : undefined);
@@ -950,6 +959,12 @@ app.whenReady().then(async () => {
       await new Promise((r) => setTimeout(r, 1500));
     }
   };
+  // A .deb installed by Restart now: start again, through the usual quit steps.
+  updater.relaunch = () => {
+    relaunchDoCatz();
+    app.quit();
+  };
+  setQuitHandler(() => void quitFromUser());
   updater.onOpen = () => {
     openWindow();
     send('app:updateOpen', null);
