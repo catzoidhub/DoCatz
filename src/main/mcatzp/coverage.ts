@@ -89,6 +89,7 @@ export const MCATZP_COVERAGE: Record<keyof DoCatzApi, string> = {
   engineSetUp: 'not a tool: which engine to set up first (Standard or Lite) is the user’s choice, in the window',
   engineStop: 'tool: stop_engine',
   engineRestart: 'tool: restart_engine',
+  engineCompact: 'not a tool: an administrator prompt on Windows, the user starts it in DoCatz',
   engineReset: 'tool: reset_engine',
   engineConfigure: 'tool: configure_engine',
   engineCancel: 'tool: cancel_engine_start',

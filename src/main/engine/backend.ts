@@ -40,6 +40,8 @@ export interface Backend {
   reset(): Promise<void>;
   /** Hands the disk space the VM freed back to the computer, now rather than at the VM's weekly trim. */
   trim?(): Promise<void>;
+  /** Windows: shrinks the stopped distro's ext4.vhdx to what it holds (administrator: diskpart). */
+  compact?(): Promise<void>;
   /** Raises file events inside the VM for these folders (the mounts of the running containers). */
   watchMounts?(folders: string[]): void;
   /** Applies CPU / memory / disk / Rosetta to a stopped VM (some need a restart, the window says which). */

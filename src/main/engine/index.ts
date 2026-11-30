@@ -291,6 +291,33 @@ export class Engine {
     }
   }
 
+  /**
+   * Windows (TODO #5): the disk gives back what Linux freed — trimmed while it runs, then stopped, compacted (one
+   * administrator prompt) and started again if it was running. The sizes before and after, in bytes.
+   */
+  async compact(): Promise<{ before: number; after: number }> {
+    if (!this.backend.compact) throw new Error('Compacting the disk is for Windows');
+    if (this.busy) throw new Error('The engine is busy: try again when it has finished');
+    const disk = () => (this.last?.dir ? statSync(join(this.last.dir, 'ext4.vhdx')).size : 0);
+    await this.state();
+    const before = disk();
+    const wasUp = await this.up();
+    if (wasUp) {
+      await this.backend.trim?.().catch(() => undefined);
+      await this.stop();
+    }
+    this.busy = 'stopping';
+    void this.changed();
+    try {
+      await this.backend.compact();
+    } finally {
+      this.busy = null;
+      void this.changed();
+      if (wasUp) void this.start().catch(() => undefined);
+    }
+    return { before, after: disk() };
+  }
+
   /** Stop, apply the settings saved while it ran (pending), start. */
   async restart(): Promise<void> {
     await this.stop();

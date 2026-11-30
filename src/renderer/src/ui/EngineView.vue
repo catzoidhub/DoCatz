@@ -71,6 +71,14 @@ async function run(name: string, fn: () => Promise<unknown>, done?: string) {
   await attempt(fn, done);
   busy.value = '';
 }
+/** Windows (TODO #5): the disk compacted — what it went from and to. */
+const compacted = ref('');
+async function compact() {
+  busy.value = 'compact';
+  const r = await attempt(() => api.engineCompact());
+  busy.value = '';
+  if (r) compacted.value = `${bytes(r.before)} → ${bytes(r.after)}`;
+}
 /** Docker Desktop, OrbStack, Colima or Rancher Desktop on this computer (#11): looked at once the engine runs. */
 const others = ref<DcMigrateSource[]>([]);
 const moving = ref<DcMigrateSource | null>(null);
@@ -267,6 +275,16 @@ const copy = (t: string) => {
               <input type="checkbox" class="toggle toggle-sm toggle-primary" :checked="c.onDemand" :disabled="!!busy" @change="set({ onDemand: ($event.target as HTMLInputElement).checked })" />
             </label>
             <p v-else class="text-sm opacity-70">WSL 2 shares one set of limits between every distro: set them in <span class="font-mono">%USERPROFILE%\.wslconfig</span> (memory, processors), then restart the engine.</p>
+            <!-- TODO #5: WSL's disk only ever grows; diskpart gives back what Linux freed (one administrator prompt). -->
+            <div v-if="isWsl && s.vm?.diskBytes" class="opt-row">
+              <span class="flex flex-col">
+                <span class="label-caps">Disk space</span>
+                <span class="text-xs opacity-50">DoCatz’s disk takes {{ bytes(s.vm.diskBytes) }} on {{ words.thisComputer }} and does not shrink by itself when images and volumes go. Give the freed space back: the engine stops for a minute and Windows asks for administrator permission once.<template v-if="compacted"> Last time: {{ compacted }}.</template></span>
+              </span>
+              <button class="btn btn-sm shrink-0" :disabled="!!busy || !(on || s.status === 'stopped')" @click="compact">
+                <span v-if="busy === 'compact'" class="loading loading-spinner loading-xs" />Give space back
+              </button>
+            </div>
             <label v-if="isWsl && wslMem" class="opt-row cursor-pointer">
               <span class="flex flex-col">
                 <span class="label-caps">Use less memory for WSL</span>

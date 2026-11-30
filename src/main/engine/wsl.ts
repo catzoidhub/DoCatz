@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { tmpdir, uptime } from 'node:os';
 import { join } from 'node:path';
@@ -60,6 +60,17 @@ const DOCKERD = [
   "gw=$(ip route show default 2>/dev/null | awk '{print $3; exit}')",
   'exec dockerd --host=unix:///var/run/docker.sock ${gw:+--host-gateway-ip=$gw} >/var/log/docker.log 2>&1',
 ].join('; ');
+/** A file Windows will not let us open alone: WSL still has the disk attached. */
+function locked(file: string): boolean {
+  try {
+    closeSync(openSync(file, 'r+'));
+    return false;
+  } catch (e) {
+    return /EBUSY|EPERM|EACCES/.test((e as NodeJS.ErrnoException).code ?? '');
+  }
+}
+/** Whether DoCatz's distro has a sparse disk: 'sparse', 'refused' (WSL says unsafe) or 'unsupported' (older WSL). */
+const SPARSE_KEY = 'wslSparse';
 /** When DoCatz installed WSL: until Windows has restarted since, the engine waits for that restart. */
 const INSTALLED_KEY = 'wslInstalledAt';
 const restartPending = () => (store.extra<number>(INSTALLED_KEY) ?? 0) > Date.now() - uptime() * 1000;
@@ -255,6 +266,7 @@ export class WslBackend implements Backend {
       if (a.code !== 0) throw new Error(`Docker could not be installed in the distro: ${wslError(a.stderr || a.stdout)}`);
     }
     r.step(2);
+    await this.makeSparse();
     await this.startDaemon(r.signal);
     this.asleep = false;
     r.step(3);
@@ -302,6 +314,72 @@ export class WslBackend implements Backend {
     });
   }
 
+  /**
+   * The distro's disk gives freed space back to Windows (TODO #5): a sparse ext4.vhdx shrinks when Linux trims it (after
+   * a prune: `trim`), where a plain one only ever grows. Set once on DoCatz's own distro while it is stopped
+   * (`wsl --manage docatz --set-sparse true`, WSL 2.0+); never with --allow-unsafe — a WSL that refuses sparse disks
+   * (2.5+ says "potential data corruption") keeps a plain one, and the answer is remembered.
+   */
+  private async makeSparse(): Promise<void> {
+    if (store.extra<string>(SPARSE_KEY)) return;
+    await wsl(['--terminate', DISTRO]).catch(() => undefined);
+    const r = await wsl(['--manage', DISTRO, '--set-sparse', 'true'], { timeout: 60_000 }).catch(() => null);
+    const out = text(`${r?.stdout ?? ''}${r?.stderr ?? ''}`);
+    store.setExtra(SPARSE_KEY, r?.code === 0 ? 'sparse' : /allow-unsafe|corruption/i.test(out) ? 'refused' : 'unsupported');
+    if (r?.code !== 0) console.warn('wsl sparse disk:', lastLine(out));
+  }
+
+  /**
+   * Gives the disk space Linux freed back to Windows (TODO #5): a plain (not sparse) ext4.vhdx only ever grows, so with
+   * the distro stopped diskpart compacts it — Windows asks for administrator permission once. The caller trims first
+   * (so the free blocks are known) and stops the engine.
+   */
+  async compact(): Promise<void> {
+    const vhdx = join(distroDir(), 'ext4.vhdx');
+    if (!existsSync(vhdx)) throw new Error('The engine has no disk yet');
+    await wsl(['--terminate', DISTRO]).catch(() => undefined);
+    // WSL keeps every distro's disk attached while its VM runs: the VM stops about a minute after the last distro, so a
+    // distro of the user's own keeps it locked (Windows PC: kiri and docker-desktop, 2026-11-30). DoCatz never stops
+    // those (no `wsl --shutdown`): it waits up to 75 s, then says which ones hold it.
+    for (let i = 0; i < 25 && locked(vhdx); i++) await new Promise((r) => setTimeout(r, 3000));
+    if (locked(vhdx)) {
+      const l = await wsl(['-l', '--running', '-q']).catch(() => null);
+      const others = text(l?.stdout ?? '').split(/\r?\n/).map((x) => x.trim()).filter((x) => x && x !== DISTRO);
+      throw new Error(`WSL is still running${others.length ? ` for ${others.join(', ')}` : ''}, so it holds DoCatz's disk. Close ${others.length ? 'what uses those distros' : 'other WSL apps'} (or run “wsl --shutdown”, which stops every distro), then try again.`);
+    }
+    // diskpart's own words go to a log the window can quote: an elevated process's output does not come back here. The
+    // disk is waited for inside the elevated run too: the administrator prompt can sit open a while.
+    const log = join(tmpdir(), `docatz-compact-${process.pid}.log`);
+    const script = [
+      `$v = '${vhdx.replace(/'/g, "''")}'`,
+      `$log = '${log.replace(/'/g, "''")}'`,
+      `foreach ($i in 1..30) { try { $h = [IO.File]::Open($v, 'Open', 'Read', 'None'); $h.Close(); break } catch { Start-Sleep 3 } }`,
+      `$f = Join-Path $env:TEMP ('docatz-compact-' + [guid]::NewGuid() + '.txt')`,
+      `Set-Content -LiteralPath $f -Encoding ASCII -Value @(('select vdisk file="' + $v + '"'), 'attach vdisk readonly', 'compact vdisk', 'detach vdisk')`,
+      `$out = & "$env:SystemRoot\\System32\\diskpart.exe" /s $f 2>&1`,
+      `$code = $LASTEXITCODE`,
+      `Set-Content -LiteralPath $log -Encoding UTF8 -Value $out`,
+      `Remove-Item -LiteralPath $f -Force`,
+      `exit $code`,
+    ].join('\n');
+    const r = await runAsAdminWin(script, 900_000);
+    let said = '';
+    try {
+      said = readFileSync(log, 'utf8').split(/\r?\n/).map((l) => l.trim()).filter((l) => /error|fail|cannot|not |denied|in use/i.test(l)).pop() ?? '';
+      rmSync(log, { force: true });
+    } catch {
+      /* no log: the prompt was refused */
+    }
+    if (cancelled(r)) throw new Error('Cancelled');
+    if (!r.ok) throw new Error(`The disk could not be compacted: ${said || lastLine(r.message)}`);
+  }
+
+  /** Linux trims the freed blocks: a sparse ext4.vhdx gives them back to Windows (after a prune). */
+  async trim(): Promise<void> {
+    if (this.asleep) return;
+    await inDistro('fstrim -v / 2>&1 || true', { timeout: 120_000 });
+  }
+
   async stop(): Promise<void> {
     this.relay?.close();
     this.relay = null;
@@ -320,6 +398,7 @@ export class WslBackend implements Backend {
     await this.stop().catch(() => undefined);
     await wsl(['--unregister', DISTRO], { timeout: 120_000 });
     rmSync(distroDir(), { recursive: true, force: true });
+    store.setExtra(SPARSE_KEY, null); // a new distro is made sparse again
   }
 
   async configure(): Promise<void> {
