@@ -8,6 +8,7 @@
   <a href="https://catzoid.com/docs">Docs</a> ·
   <a href="https://catzoid.com/community">Community</a>
 </p>
+<p align="center">If DoCatz helps you, a ⭐ on GitHub helps others find it.</p>
 
 A free Docker engine and desktop for macOS, Windows and Linux: Docker runs in a small Linux VM on a Mac (Apple
 silicon or Intel), in WSL 2 on Windows 10 / 11 and as the system's own Docker Engine on Linux. Your containers are

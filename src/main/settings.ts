@@ -1,5 +1,5 @@
 import { nativeTheme, safeStorage } from 'electron';
-import { DC_AI_DEFAULTS, DC_AI_FEATURES, DC_AI_PROVIDERS, type SupportRating, type DcAiFeature, type DoCatzSettings, type DoCatzSettingsPatch, type McatzpSettings, type DcAiProvider, type Theme } from '@shared/types';
+import { DC_AI_DEFAULTS, DC_AI_FEATURES, DC_AI_PROVIDERS, type SupportRating, type SupportHeard, type DcAiFeature, type DoCatzSettings, type DoCatzSettingsPatch, type McatzpSettings, type DcAiProvider, type Theme } from '@shared/types';
 import { store } from './store';
 import { readShared, setSharedKey, sharedKey, watchShared, writeShared } from './shared';
 import { validBrowser } from './browsers';
@@ -33,7 +33,16 @@ const supportOf = (s: Partial<Stored>) => ({
   supportRating: ratingOf(s.supportRating),
   supportRatingQueued: queuedOf(s.supportRatingQueued),
   supportReplySeen: typeof s.supportReplySeen === 'string' ? s.supportReplySeen.slice(0, 40) : undefined,
+  supportHeard: heardOf(s.supportHeard),
+  supportHeardQueued: heardOf(s.supportHeardQueued),
+  supportHeardAsked: s.supportHeardAsked === true,
+  supportNever: s.supportNever === true,
 });
+/** "How did you hear about DoCatz?" (Catzoid #101): an answer id and its short detail. */
+function heardOf(h: Partial<SupportHeard> | null | undefined): SupportHeard | null {
+  if (!h || typeof h.source !== 'string' || !/^[a-z-]{1,40}$/.test(h.source)) return null;
+  return { source: h.source, detail: typeof h.detail === 'string' && h.detail.trim() ? h.detail.slice(0, 200) : null, at: num(h.at) ?? 0 };
+}
 const STATUSES: SupportRating['status'][] = ['none', 'pending', 'approved', 'hidden'];
 const starsOf = (n: unknown) => (typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= 5 ? n : 0);
 const textOf = (t: unknown) => (typeof t === 'string' && t.trim() ? t.slice(0, 1000) : null);
@@ -114,6 +123,14 @@ export function setSupportRating(patch: Pick<DoCatzSettings, 'supportRating' | '
   store.setExtra(KEY, s);
 }
 
+/** The heard-from answer and the queued one (Catzoid #101): only the main process sets them (heardfrom.ts). */
+export function setSupportHeard(patch: Pick<DoCatzSettings, 'supportHeard' | 'supportHeardQueued'>): void {
+  const s = stored();
+  if (patch.supportHeard !== undefined) s.supportHeard = heardOf(patch.supportHeard);
+  if (patch.supportHeardQueued !== undefined) s.supportHeardQueued = heardOf(patch.supportHeardQueued);
+  store.setExtra(KEY, s);
+}
+
 /** Only known fields, of the right type; model ids and URLs are trimmed and bounded. */
 export function setSettings(patch: DoCatzSettingsPatch): DoCatzSettings {
   const s = stored();
@@ -131,6 +148,8 @@ export function setSettings(patch: DoCatzSettingsPatch): DoCatzSettings {
   if (patch.supportLaterAt !== undefined) s.supportLaterAt = num(patch.supportLaterAt);
   if (patch.supportOff !== undefined) s.supportOff = patch.supportOff === true;
   if (typeof patch.supportReplySeen === 'string') s.supportReplySeen = patch.supportReplySeen.slice(0, 40);
+  if (patch.supportHeardAsked !== undefined) s.supportHeardAsked = patch.supportHeardAsked === true;
+  if (patch.supportNever !== undefined) s.supportNever = patch.supportNever === true;
   const ai = patch.ai;
   if (ai) {
     if (ai.enabled !== undefined) s.ai.enabled = ai.enabled === true;

@@ -29,6 +29,27 @@ export interface DoCatzSettings {
   supportRatingQueued?: { rating: number; text: string | null; at: number } | null;
   /** The reply already shown in Settings → About (its repliedAt): the dot on the rail's heart goes. */
   supportReplySeen?: string;
+  /** "How did you hear about DoCatz?" (Catzoid #101): the answer given (kept even while it waits to be sent). Main only. */
+  supportHeard?: SupportHeard | null;
+  /** An answer given without a connection: it goes by itself later. Main only. */
+  supportHeardQueued?: SupportHeard | null;
+  /** The question was shown on its own once (after Not now, or for an install that rated before it existed). */
+  supportHeardAsked?: boolean;
+  /** Don't show again was pressed on the corner card: the question is then asked in Settings → About only. */
+  supportNever?: boolean;
+}
+
+/** One answer to "How did you hear about DoCatz?" (Catzoid #101); detail: the Other text or the Catzoid app's id. */
+export interface SupportHeard {
+  source: string;
+  detail: string | null;
+  at: number;
+}
+
+/** One answer to offer (the site's list, else a bundled copy). */
+export interface HeardSource {
+  id: string;
+  label: string;
 }
 
 /** One rating of DoCatz (Catzoid #96). status: none = stars only; pending = the text waits for the team. */
@@ -105,7 +126,7 @@ export const DC_AI_FEATURES: { id: DcAiFeature; label: string; hint: string; sen
   { id: 'logs', label: 'Explain with AI in Logs', hint: 'Explains why a container fails or keeps restarting from the log lines you pick, and what to change.', sends: 'the log lines you pick (obvious secrets masked), the container’s image, state, exit code and restart count' },
   { id: 'compose', label: 'Write and fix compose files and Dockerfiles', hint: 'A compose file or Dockerfile from plain words, or a fix for one that fails — always shown before anything is saved.', sends: 'the file open in the editor (obvious secrets masked) and your request' },
 ];
-export type DoCatzSettingsPatch = { theme?: Theme; ai?: Partial<Omit<DcAiSettings, 'keys'>>; mcatzp?: Partial<Omit<McatzpSettings, 'clients'>>; browser?: string } & Pick<DoCatzSettings, 'supportSince' | 'supportLater' | 'supportLaterAt' | 'supportOff' | 'supportReplySeen'>;
+export type DoCatzSettingsPatch = { theme?: Theme; ai?: Partial<Omit<DcAiSettings, 'keys'>>; mcatzp?: Partial<Omit<McatzpSettings, 'clients'>>; browser?: string } & Pick<DoCatzSettings, 'supportSince' | 'supportLater' | 'supportLaterAt' | 'supportOff' | 'supportReplySeen' | 'supportHeardAsked' | 'supportNever'>;
 
 /** Settings → MCatzP: the local channel an AI client reaches DoCatz through. DoCatz's own, per computer. */
 export interface McatzpSettings {
@@ -924,6 +945,12 @@ export interface DoCatzApi {
   ratingSend(rating: number, text: string | null): Promise<{ sent: boolean; queued: boolean }>;
   /** Reads this install's review from the site again: the team's reply and the status (Catzoid #96). */
   ratingRefresh(): Promise<void>;
+  /** "How did you hear about DoCatz?" (Catzoid #101): the answers to offer (the site's list, else a bundled copy). */
+  heardSources(): Promise<HeardSource[]>;
+  /** Exactly what answering sends, as JSON (Preview what is sent). */
+  heardPreview(source: string, detail: string | null): Promise<string>;
+  /** Sends the answer (detail: the Other text, or the Catzoid app's id); queued when offline. */
+  heardSend(source: string, detail: string | null): Promise<{ sent: boolean; queued: boolean }>;
   updateDownload(): Promise<void>;
   updateCancel(): Promise<void>;
   updateSkip(version: string): Promise<DcUpdateState>;
@@ -1144,7 +1171,7 @@ export interface DoCatzApi {
 
 /** Every method of the bridge, registered as `docatz:<name>` IPC handlers. */
 export const API_METHODS: (keyof DoCatzApi)[] = [
-  'appInfo', 'aboutInfo', 'updateState', 'updateCheck', 'updateNotes', 'updateDownload', 'updateCancel', 'updateSkip', 'updateInstall', 'updateConfigure', 'ratingSend', 'ratingRefresh', 'reportPreview', 'reportSend', 'captureWindow', 'reportError', 'reportSettings', 'reportConfigure', 'uninstallPlan', 'uninstallRun', 'settings', 'setSettings', 'setAiKey', 'aiModels', 'aiProbe', 'aiTest', 'aiCancel', 'aiAsk', 'aiPreviewAsk', 'aiExplainLog', 'aiPreviewLog', 'aiFile', 'aiPreviewFile', 'openUrl', 'browsers', 'reveal', 'openSibling', 'mcatzpActivity', 'mcatzpClearActivity', 'mcatzpRevoke', 'mcatzpSetup', 'mcatzpInstall', 'mcatzpUninstall', 'mcatzpInstallCancel', 'mcatzpApprovals', 'mcatzpTargets', 'mcatzpAddToClient', 'mcatzpRemoveFromClient', 'mcatzpUpdate', 'mcatzpPending', 'mcatzpAnswer', 'copyText', 'apiSource', 'dialcatzMocks', 'socketLink', 'siblingVersions', 'migrateSources', 'migrateInventory', 'migrateRun', 'migrateCancel', 'devcatzGateways', 'databases', 'siblingInstall', 'siblingInstallCancel', 'runInTerminal',
+  'appInfo', 'aboutInfo', 'updateState', 'updateCheck', 'updateNotes', 'updateDownload', 'updateCancel', 'updateSkip', 'updateInstall', 'updateConfigure', 'ratingSend', 'ratingRefresh', 'heardSources', 'heardPreview', 'heardSend', 'reportPreview', 'reportSend', 'captureWindow', 'reportError', 'reportSettings', 'reportConfigure', 'uninstallPlan', 'uninstallRun', 'settings', 'setSettings', 'setAiKey', 'aiModels', 'aiProbe', 'aiTest', 'aiCancel', 'aiAsk', 'aiPreviewAsk', 'aiExplainLog', 'aiPreviewLog', 'aiFile', 'aiPreviewFile', 'openUrl', 'browsers', 'reveal', 'openSibling', 'mcatzpActivity', 'mcatzpClearActivity', 'mcatzpRevoke', 'mcatzpSetup', 'mcatzpInstall', 'mcatzpUninstall', 'mcatzpInstallCancel', 'mcatzpApprovals', 'mcatzpTargets', 'mcatzpAddToClient', 'mcatzpRemoveFromClient', 'mcatzpUpdate', 'mcatzpPending', 'mcatzpAnswer', 'copyText', 'apiSource', 'dialcatzMocks', 'socketLink', 'siblingVersions', 'migrateSources', 'migrateInventory', 'migrateRun', 'migrateCancel', 'devcatzGateways', 'databases', 'siblingInstall', 'siblingInstallCancel', 'runInTerminal',
   'engineState', 'engineStart', 'engineSetUp', 'engineStop', 'engineRestart', 'engineReset', 'engineConfigure', 'engineCancel', 'engineSetupWsl', 'restartComputer', 'wslMemory', 'wslMemorySet', 'engineLog', 'contextSet', 'cliInstall', 'cliPath', 'diskUsage',
   'containers', 'container', 'containerEnv', 'containerAction', 'containerRemove', 'stats', 'logsFollow', 'logsStop', 'termOpen', 'termInput', 'termResize', 'termClose', 'files', 'fileSave', 'projects', 'composePick', 'composeRun', 'composeProject', 'runCancel', 'activeJobs', 'k8sState', 'k8sStart', 'k8sStop', 'k8sRemove', 'k8sWorkloads', 'k8sDeletePod', 'k8sPodLogs', 'k8sInstallKubectl', 'readText', 'writeText',
   'images', 'imageRemove', 'imagePull', 'volumes', 'volumeRemove', 'volumeWriters', 'volumeExport', 'volumeImportPick', 'volumeImport', 'volumeCancel', 'imageExport', 'imageImportPick', 'imageImport', 'networks', 'networkRemove', 'prunePreview', 'prune',

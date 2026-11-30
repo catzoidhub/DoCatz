@@ -2,7 +2,8 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import CatMood from './CatMood.vue';
 import { api, attempt, engine, runs, settings, update, updateOpenAuto } from '../store';
-import { openCommunity, openDonate } from '../support';
+import { openCommunity, openDonate, openRepo } from '../support';
+import StarIcon from './StarIcon.vue';
 import icon from '../assets/logos/docatz.png';
 
 /**
@@ -139,6 +140,10 @@ const quiet = (off: boolean) => attempt(() => api.updateConfigure({ dialog: !off
             Catzoid is free and open source.
             <button type="button" class="link" @click="openCommunity">Joining the community</button> already helps a lot — or
             <button type="button" class="link" @click="openDonate">support us</button> if you like.
+          </p>
+          <!-- Catzoid #102: one quiet line, next to #94's; asked here only, never traded for anything. -->
+          <p class="text-xs opacity-60" :class="{ 'border-t border-base-300/60 pt-3': !supportLine }">
+            Like this release? <button type="button" class="link inline-flex items-center gap-1 align-bottom" @click="openRepo"><StarIcon :size="13" />Star DoCatz on GitHub</button>
           </p>
         </div>
 

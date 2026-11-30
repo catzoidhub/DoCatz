@@ -45,6 +45,7 @@ import { DocatzTray } from './tray';
 import { uninstallPlan, uninstallRun } from './uninstall';
 import { installId, Updater } from './updater';
 import { Reviews } from './reviews';
+import { HeardFrom } from './heardfrom';
 import { K8s } from './k8s';
 import { appMenuPopup, applyMenu, mainWindow, menuKey, menuShortcuts, onWindowClosed, openWindow, setUpdateLabel } from './window';
 
@@ -74,6 +75,7 @@ const domains = host.domains;
 const runs = new Runs();
 const updater = new Updater();
 const reviews = new Reviews();
+const heard = new HeardFrom();
 const k8s = new K8s();
 k8s.naming = () => domains.naming();
 // LoadBalancer Services follow the cluster onto 127.0.0.1 (k8s.ts); only while a cluster runs.
@@ -433,6 +435,9 @@ function api(): DoCatzApi {
     updateConfigure: async (patch) => updater.configure(patch),
     ratingRefresh: async () => reviews.refresh(),
     ratingSend: async (rating, text) => reviews.send(Number(rating), typeof text === 'string' ? text : null),
+    heardSources: async () => heard.sources(),
+    heardPreview: async (source, detail) => JSON.stringify(heard.body(String(source ?? ''), typeof detail === 'string' && detail.trim() ? detail.trim() : null), null, 2),
+    heardSend: async (source, detail) => heard.send(String(source ?? ''), typeof detail === 'string' ? detail : null),
     reportPreview: async (kind, message, email, shots) => reporter.preview(kind, message, email, Number(shots) || 0),
     reportSend: (kind, message, email, shots) => reporter.feedback(kind, message, email, Array.isArray(shots) ? shots : []),
     captureWindow: async () => {
@@ -449,6 +454,7 @@ function api(): DoCatzApi {
       uninstallRun(confirm, shared, async (withShared) => {
         updater.stop();
         reviews.stop();
+        heard.stop();
         reporter.stop();
         for (const t of terms.values()) t.socket.destroy();
         host.stopWatching();
@@ -954,6 +960,7 @@ app.whenReady().then(async () => {
     return !!w && w.isVisible() && w.isFocused();
   };
   reviews.onChange = () => send('app:settings', settings());
+  heard.onChange = () => send('app:settings', settings());
   // The renderer is gone with its window (Catzoid #95): the log views and terminals it had open end too; the engine,
   // compose runs, builds and installs live here and keep going.
   onWindowClosed(() => {
@@ -963,10 +970,12 @@ app.whenReady().then(async () => {
     terms.clear();
   });
   reviews.installId = installId;
+  heard.installId = installId;
   reporter.onAsk = () => send('app:reportsAsk', null);
   reporter.start();
   updater.start();
   reviews.start();
+  heard.start();
   applySettings((s) => send('app:settings', s));
   mcatzp = new Mcatzp(
     api(),

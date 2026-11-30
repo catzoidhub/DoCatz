@@ -1,5 +1,5 @@
 import { ref } from 'vue';
-import { api, attempt } from './store';
+import { api, attempt, REPO } from './store';
 
 /**
  * Support Catzoid (Catzoid #94), the same in every Catzoid app: donating is never required, and joining the community
@@ -22,4 +22,10 @@ export async function openCommunity(): Promise<void> {
 export async function openDonate(): Promise<void> {
   const s = await supportSite();
   if (s) void api.openUrl(`${s}/community#support`);
+}
+
+/** The repository (Catzoid #102): Star on GitHub opens it — asked once, never traded for anything. */
+export const REPO_URL = REPO;
+export function openRepo(): void {
+  void api.openUrl(REPO_URL);
 }
