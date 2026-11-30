@@ -48,6 +48,10 @@ export const k8sHostName = (name: string, namespace: string): string => `${dnsLa
 const WEB = [80, 443, 8080, 3000, 8000, 5000, 8443];
 const webPort = (ports: number[]): number | undefined => WEB.find((w) => ports.includes(w)) ?? ports[0];
 const LB_IMAGE = 'nginx:alpine';
+/** k3s's default Service range, and where ClusterIP name addresses get their local ports (127.0.0.1 only). */
+const SERVICE_CIDR = '10.43.0.0/16';
+const CIP_FIRST = 39100;
+const SYSTEM_NS = ['kube-system', 'kube-public', 'kube-node-lease'];
 const kubectlBin = () => exe('kubectl');
 const kubectlMark = () => join(docatzDir('kube'), 'kubectl-version');
 
@@ -168,7 +172,13 @@ export class K8s {
   /** One read of the workloads at a time: a second asker gets the same answer. */
   private reading: Promise<K8sWorkloads> | null = null;
   /** Services already given `localhost` as their external address (once each). */
-  private named = new Set<string>();
+  private patched = new Set<string>();
+  /** Services with a name address right now (`<namespace>/<name>`). */
+  private named = new Map<string, true>();
+  /** What is open on this computer: `<namespace>/<name>:<port>` → the local port (LoadBalancer, NodePort, ClusterIP). */
+  private opened = new Map<string, number>();
+  /** The forwarder's local port for each ClusterIP Service's name address, kept while DoCatz runs. */
+  private cipPorts = new Map<string, number>();
   onChange: () => void = () => undefined;
 
   /** What it was when last looked at while not running: shown while the engine sleeps, without waking it. */
@@ -450,18 +460,21 @@ export class K8s {
         name: s.metadata.name,
         type: s.spec.type,
         clusterIP: s.spec.clusterIP ?? null,
-        ports: (s.spec.ports ?? []).map((p) => ({ name: p.name ?? null, port: p.port, targetPort: String(p.targetPort ?? p.port), nodePort: p.nodePort ?? null, protocol: p.protocol ?? 'TCP' })),
+        ports: (s.spec.ports ?? []).map((p) => {
+          const local = this.opened.get(`${s.metadata.namespace}/${s.metadata.name}:${p.port}`);
+          // A ClusterIP's local port is the forwarder's, for its name only: not shown as a port of the computer.
+          return { name: p.name ?? null, port: p.port, targetPort: String(p.targetPort ?? p.port), nodePort: p.nodePort ?? null, protocol: p.protocol ?? 'TCP', local: local && this.published.includes(local) ? local : null };
+        }),
         selector: s.spec.selector ?? {},
         created: s.metadata.creationTimestamp,
-        url: this.urlOf(s.metadata.name, s.metadata.namespace, s.spec.type, (s.spec.ports ?? []).filter((p) => (p.protocol ?? 'TCP') === 'TCP').map((p) => p.port)),
+        url: this.urlOf(s.metadata.name, s.metadata.namespace),
       })),
     };
   }
 
-  private urlOf(name: string, namespace: string, type: string, ports: number[]): string | null {
+  private urlOf(name: string, namespace: string): string | null {
     const n = this.naming();
-    const port = webPort(ports.filter((p) => this.published.includes(p)));
-    if (!n || type !== 'LoadBalancer' || !port) return null;
+    if (!n || !this.named.has(`${namespace}/${name}`)) return null;
     return `${n.https ? 'https' : 'http'}://${k8sHostName(name, namespace)}.docatz.${n.tld}${n.clean ? '' : `:${n.https ? n.httpsPort : n.httpPort}`}`;
   }
 
@@ -505,10 +518,16 @@ export class K8s {
   }
 
   /**
-   * LoadBalancer Services reach the computer: k3s's own load balancer is off (its host ports would only open inside the
-   * cluster's container), so DoCatz keeps one forwarder container on the cluster's network that publishes each
-   * LoadBalancer port on 127.0.0.1 and sends it to the Service's NodePort. Recreated when the set of ports changes; the
-   * Service gets `localhost` as its external address. A port already taken on the computer is left out and named.
+   * Services reach the computer through one forwarder container on the cluster's network (k3s's own load balancer is
+   * off: its host ports would only open inside the cluster's container):
+   *  · LoadBalancer — each port on 127.0.0.1:<port>, sent to its NodePort; the Service gets `localhost` as its external
+   *    address;
+   *  · NodePort — each node port on 127.0.0.1:<nodePort>, as Docker Desktop does;
+   *  · ClusterIP — not on a port of the computer (user, 2026-11-30: names only): its name address
+   *    `<name>.<namespace>.k8s.docatz.<tld>` goes to a local port of the forwarder that sends it to the cluster IP (the
+   *    forwarder routes the Service range through the cluster's container, where kube-proxy answers it).
+   * Every Service with an opened port gets the name address of its web port. Recreated when any of this changes. A port
+   * already taken on the computer is left out and named.
    */
   async syncPublished(): Promise<void> {
     if (this.syncing || this.busy || !(await k8sRunning())) return;
@@ -516,65 +535,95 @@ export class K8s {
     try {
       const r = await kubectl(['get', 'services', '-A', '-o', 'json'], 20_000);
       if (r.code !== 0) return;
-      type Svc = { metadata: { name: string; namespace: string }; spec: { type: string; ports?: { port: number; nodePort?: number; protocol?: string }[] }; status?: { loadBalancer?: { ingress?: unknown[] } } };
-      const lbs = (JSON.parse(r.stdout) as { items: Svc[] }).items.filter((s) => s.spec.type === 'LoadBalancer');
-      const want = new Map<number, number>();
-      for (const s of lbs) for (const p of s.spec.ports ?? []) if (p.nodePort && (p.protocol ?? 'TCP') === 'TCP' && !want.has(p.port)) want.set(p.port, p.nodePort);
-      // Each Service's name address goes to its web port (the first Service on a port has it).
+      type Svc = { metadata: { name: string; namespace: string }; spec: { type: string; clusterIP?: string; ports?: { port: number; nodePort?: number; protocol?: string }[] }; status?: { loadBalancer?: { ingress?: unknown[] } } };
+      const all = (JSON.parse(r.stdout) as { items: Svc[] }).items;
+      const lbs = all.filter((s) => s.spec.type === 'LoadBalancer');
+      const tcp = (s: Svc) => (s.spec.ports ?? []).filter((p) => (p.protocol ?? 'TCP') === 'TCP');
+      const keyOf = (s: Svc) => `${s.metadata.namespace}/${s.metadata.name}`;
+      type Fwd = { listen: number; target: string; svc: string; port: number; local: boolean };
+      const fwd: Fwd[] = [];
+      const add = (f: Fwd) => !fwd.some((x) => x.listen === f.listen) && fwd.push(f);
+      for (const s of lbs) for (const p of tcp(s)) if (p.nodePort) add({ listen: p.port, target: `${K8S_NAME}:${p.nodePort}`, svc: keyOf(s), port: p.port, local: true });
+      for (const s of all.filter((x) => x.spec.type === 'NodePort')) for (const p of tcp(s)) if (p.nodePort) add({ listen: p.nodePort, target: `${K8S_NAME}:${p.nodePort}`, svc: keyOf(s), port: p.port, local: true });
+      // ClusterIP: the web port of each of the user's Services (not the API's own `kubernetes`, not the system's).
+      const cips = all.filter((x) => x.spec.type === 'ClusterIP' && x.spec.clusterIP && x.spec.clusterIP !== 'None' && !SYSTEM_NS.includes(x.metadata.namespace) && !(x.metadata.namespace === 'default' && x.metadata.name === 'kubernetes'));
+      for (const s of cips) {
+        const port = webPort(tcp(s).map((p) => p.port));
+        if (port === undefined) continue;
+        let listen = this.cipPorts.get(keyOf(s));
+        if (!listen || fwd.some((x) => x.listen === listen)) {
+          listen = CIP_FIRST;
+          while (fwd.some((x) => x.listen === listen) || [...this.cipPorts.values()].includes(listen) || !(await portFree(listen))) listen++;
+          this.cipPorts.set(keyOf(s), listen);
+        }
+        add({ listen, target: `${s.spec.clusterIP}:${port}`, svc: keyOf(s), port, local: false });
+      }
+      // The cluster's container answers the Service range (its address goes into the signature: a new one, a new route).
+      const k3sIp = cips.length ? (await docker(['inspect', K8S_NAME, '--format', `{{(index .NetworkSettings.Networks "${NET}").IPAddress}}`], 15_000)).stdout.trim() : '';
+      // Each Service's name address goes to the port that opens its web port.
       const hostsOf = (open: number[]) =>
-        lbs
-          .map((s) => [k8sHostName(s.metadata.name, s.metadata.namespace), webPort((s.spec.ports ?? []).filter((p) => (p.protocol ?? 'TCP') === 'TCP').map((p) => p.port).filter((p) => open.includes(p) && want.get(p) === s.spec.ports?.find((x) => x.port === p)?.nodePort))] as const)
+        [...new Set(fwd.map((f) => f.svc))]
+          .map((key) => {
+            const mine = fwd.filter((f) => f.svc === key && open.includes(f.listen));
+            const web = webPort(mine.map((f) => f.port));
+            const [ns, name] = key.split('/');
+            return [k8sHostName(name, ns), mine.find((f) => f.port === web)?.listen] as const;
+          })
           .filter((h): h is readonly [string, number] => h[1] !== undefined)
           .map(([h, p]) => `${h}=${p}`)
           .sort()
           .join(';');
-      const sig = [...want].sort((a, b) => a[0] - b[0]).map(([p, n]) => `${p}:${n}`).join(',') + `|${hostsOf([...want.keys()])}`;
+      const sig = fwd.map((f) => `${f.listen}>${f.target}`).sort().join(',') + `|${k3sIp}|${hostsOf(fwd.map((f) => f.listen))}`;
       // A port left out because it was taken is tried again once it is free.
-      const freed = this.leftOut.some((p) => want.has(p)) && (await Promise.all(this.leftOut.filter((p) => want.has(p)).map(portFree))).some(Boolean);
+      const freed = this.leftOut.some((p) => fwd.some((f) => f.listen === p)) && (await Promise.all(this.leftOut.filter((p) => fwd.some((f) => f.listen === p)).map(portFree))).some(Boolean);
       const have = (await docker(['inspect', LB_NAME, '--format', '{{index .Config.Labels "com.mrcatz.docatz.k8s.ports"}}|{{.State.Running}}'], 15_000)).stdout.trim();
-      // No LoadBalancer and no forwarder: nothing to do (no remove / notify every 10 s).
-      if ((have !== `${sig}|true` || freed) && (want.size || have)) {
+      // Nothing to open and no forwarder: nothing to do (no remove / notify every 10 s).
+      if ((have !== `${sig}|true` || freed) && (fwd.length || have)) {
         const mine = new Set(this.published);
         await docker(['rm', '-f', LB_NAME], 60_000);
         this.published = [];
         this.publishError = '';
-        let ports = [...want];
+        let open = [...fwd];
         // A port something else on this computer listens on is left out and named (ours from before are not asked:
         // their forward may still be closing).
         const taken: number[] = [];
-        for (const [p] of ports) if (!mine.has(p) && !(await portFree(p))) taken.push(p);
+        for (const f of open) if (!mine.has(f.listen) && !(await portFree(f.listen))) taken.push(f.listen);
         if (taken.length) {
-          ports = ports.filter(([p]) => !taken.includes(p));
+          open = open.filter((f) => !taken.includes(f.listen));
           this.publishError = `Port ${taken.join(', ')} ${taken.length === 1 ? 'is' : 'are'} already in use on this computer, so ${taken.length === 1 ? 'that Service is' : 'those Services are'} not opened on it.`;
         }
         // A port taken on the computer fails the whole run: it is dropped and the rest tried again (at most 5 times).
-        for (let i = 0; ports.length && i < 5; i++) {
-          const conf = `events{} stream{ ${ports.map(([p, n]) => `server{ listen ${p}; proxy_pass ${K8S_NAME}:${n}; }`).join(' ')} }`;
+        for (let i = 0; open.length && i < 5; i++) {
+          const conf = `events{} stream{ ${open.map((f) => `server{ listen ${f.listen}; proxy_pass ${f.target}; }`).join(' ')} }`;
+          const route = k3sIp && open.some((f) => !f.local) ? `ip route add ${SERVICE_CIDR} via ${k3sIp} && ` : '';
           const run = await docker(
-            ['run', '-d', '--name', LB_NAME, '--label', `${K8S_LABEL}=1`, '--label', `com.mrcatz.docatz.k8s.ports=${sig}`, '--label', `${K8S_HOSTS_LABEL}=${hostsOf(ports.map(([p]) => p))}`, '--restart', 'unless-stopped', '--network', NET, ...ports.flatMap(([p]) => ['-p', `127.0.0.1:${p}:${p}`]), LB_IMAGE, 'sh', '-c', `echo '${conf}' > /etc/nginx/nginx.conf && exec nginx -g 'daemon off;'`],
+            ['run', '-d', '--name', LB_NAME, '--label', `${K8S_LABEL}=1`, '--label', `com.mrcatz.docatz.k8s.ports=${sig}`, '--label', `${K8S_HOSTS_LABEL}=${hostsOf(open.map((f) => f.listen))}`, '--restart', 'unless-stopped', '--network', NET, ...(route ? ['--cap-add', 'NET_ADMIN'] : []), ...open.flatMap((f) => ['-p', `127.0.0.1:${f.listen}:${f.listen}`]), LB_IMAGE, 'sh', '-c', `${route}echo '${conf}' > /etc/nginx/nginx.conf && exec nginx -g 'daemon off;'`],
             120_000,
           );
           if (run.code === 0) {
-            this.published = ports.map(([p]) => p).sort((a, b) => a - b);
+            this.published = open.filter((f) => f.local).map((f) => f.listen).sort((a, b) => a - b);
             break;
           }
           await docker(['rm', '-f', LB_NAME], 60_000);
           const taken = Number(/(?:port|:)(\d{1,5})(?: failed|: bind| is already)/i.exec(run.stderr)?.[1] ?? /0\.0\.0\.0:(\d+)|127\.0\.0\.1:(\d+)/.exec(run.stderr)?.slice(1).find(Boolean));
-          if (!taken || !ports.some(([p]) => p === taken)) {
+          if (!taken || !open.some((f) => f.listen === taken)) {
             this.publishError = lastLine(run.stderr);
             break;
           }
           this.publishError = `Port ${taken} is already in use, so that Service is not opened on it.`;
-          ports = ports.filter(([p]) => p !== taken);
+          open = open.filter((f) => f.listen !== taken);
         }
-        this.leftOut = [...want.keys()].filter((p) => !this.published.includes(p));
+        this.leftOut = fwd.map((f) => f.listen).filter((p) => !open.some((f) => f.listen === p));
+        this.opened = new Map(open.map((f) => [`${f.svc}:${f.port}`, f.listen]));
+        // Every Service with something open has its name address (hostsOf picks the port it goes to).
+        this.named = new Map([...new Set(open.map((f) => f.svc))].map((k) => [k, true] as const));
         this.onChange();
       }
       // `localhost` as the external address (a hostname: kube-proxy makes no rules for it), so kubectl shows it.
       for (const s of lbs) {
-        const key = `${s.metadata.namespace}/${s.metadata.name}`;
-        if (s.status?.loadBalancer?.ingress?.length || this.named.has(key)) continue;
-        this.named.add(key);
+        const key = keyOf(s);
+        if (s.status?.loadBalancer?.ingress?.length || this.patched.has(key)) continue;
+        this.patched.add(key);
         await kubectl(['patch', 'service', '-n', s.metadata.namespace, s.metadata.name, '--subresource=status', '--type=merge', '-p', '{"status":{"loadBalancer":{"ingress":[{"hostname":"localhost"}]}}}'], 20_000).catch(() => undefined);
       }
     } finally {

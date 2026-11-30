@@ -888,11 +888,11 @@ export interface K8sService {
   name: string;
   type: string;
   clusterIP: string | null;
-  ports: { name: string | null; port: number; targetPort: string; nodePort: number | null; protocol: string }[];
+  ports: { name: string | null; port: number; targetPort: string; nodePort: number | null; protocol: string; local: number | null }[];
   /** The pods it sends to. Empty: no selector (an external or headless one). */
   selector: Record<string, string>;
   created: string;
-  /** Its name address (`<name>.<namespace>.k8s.docatz.<tld>`), for a LoadBalancer opened on this computer. */
+  /** Its name address (`<name>.<namespace>.k8s.docatz.<tld>`): LoadBalancer, NodePort and ClusterIP Services. */
   url: string | null;
 }
 export interface K8sDeployment {
@@ -1049,6 +1049,8 @@ export interface DoCatzApi {
   engineSetUp(kind: 'standard' | 'lite', sizes?: Pick<EngineConfig, 'cpus' | 'memoryGiB' | 'diskGiB'>): Promise<void>;
   engineStop(): Promise<void>;
   engineRestart(): Promise<void>;
+  /** Windows (TODO #5): gives the disk space Linux freed back to Windows (stop, diskpart, start). Sizes in bytes. */
+  engineCompact(): Promise<{ before: number; after: number }>;
   /** Deletes the VM and its disk (every container, image and volume); `confirm` must be "reset". */
   engineReset(confirm: string): Promise<void>;
   engineConfigure(patch: Partial<EngineConfig>): Promise<EngineState>;
@@ -1172,7 +1174,7 @@ export interface DoCatzApi {
 /** Every method of the bridge, registered as `docatz:<name>` IPC handlers. */
 export const API_METHODS: (keyof DoCatzApi)[] = [
   'appInfo', 'aboutInfo', 'updateState', 'updateCheck', 'updateNotes', 'updateDownload', 'updateCancel', 'updateSkip', 'updateInstall', 'updateConfigure', 'ratingSend', 'ratingRefresh', 'heardSources', 'heardPreview', 'heardSend', 'reportPreview', 'reportSend', 'captureWindow', 'reportError', 'reportSettings', 'reportConfigure', 'uninstallPlan', 'uninstallRun', 'settings', 'setSettings', 'setAiKey', 'aiModels', 'aiProbe', 'aiTest', 'aiCancel', 'aiAsk', 'aiPreviewAsk', 'aiExplainLog', 'aiPreviewLog', 'aiFile', 'aiPreviewFile', 'openUrl', 'browsers', 'reveal', 'openSibling', 'mcatzpActivity', 'mcatzpClearActivity', 'mcatzpRevoke', 'mcatzpSetup', 'mcatzpInstall', 'mcatzpUninstall', 'mcatzpInstallCancel', 'mcatzpApprovals', 'mcatzpTargets', 'mcatzpAddToClient', 'mcatzpRemoveFromClient', 'mcatzpUpdate', 'mcatzpPending', 'mcatzpAnswer', 'copyText', 'apiSource', 'dialcatzMocks', 'socketLink', 'siblingVersions', 'migrateSources', 'migrateInventory', 'migrateRun', 'migrateCancel', 'devcatzGateways', 'databases', 'siblingInstall', 'siblingInstallCancel', 'runInTerminal',
-  'engineState', 'engineStart', 'engineSetUp', 'engineStop', 'engineRestart', 'engineReset', 'engineConfigure', 'engineCancel', 'engineSetupWsl', 'restartComputer', 'wslMemory', 'wslMemorySet', 'engineLog', 'contextSet', 'cliInstall', 'cliPath', 'diskUsage',
+  'engineState', 'engineStart', 'engineSetUp', 'engineStop', 'engineRestart', 'engineCompact', 'engineReset', 'engineConfigure', 'engineCancel', 'engineSetupWsl', 'restartComputer', 'wslMemory', 'wslMemorySet', 'engineLog', 'contextSet', 'cliInstall', 'cliPath', 'diskUsage',
   'containers', 'container', 'containerEnv', 'containerAction', 'containerRemove', 'stats', 'logsFollow', 'logsStop', 'termOpen', 'termInput', 'termResize', 'termClose', 'files', 'fileSave', 'projects', 'composePick', 'composeRun', 'composeProject', 'runCancel', 'activeJobs', 'k8sState', 'k8sStart', 'k8sStop', 'k8sRemove', 'k8sWorkloads', 'k8sDeletePod', 'k8sPodLogs', 'k8sInstallKubectl', 'readText', 'writeText',
   'images', 'imageRemove', 'imagePull', 'volumes', 'volumeRemove', 'volumeWriters', 'volumeExport', 'volumeImportPick', 'volumeImport', 'volumeCancel', 'imageExport', 'imageImportPick', 'imageImport', 'networks', 'networkRemove', 'prunePreview', 'prune',
   'projectPrefs', 'setProjectPrefs',

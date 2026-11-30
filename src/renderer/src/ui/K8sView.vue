@@ -109,7 +109,8 @@ const pick = (kind: Kind, x: { namespace: string; name: string }) => (picked.val
 const ok = (st: string) => st === 'Running' || st === 'Completed' || st === 'Succeeded';
 const podDot = (st: string) => (ok(st) ? 'status-success' : st === 'Pending' || st === 'ContainerCreating' || st === 'PodInitializing' ? 'status-warning' : 'status-error');
 const depDot = (d: K8sDeployment) => (d.replicas === 0 ? '' : d.ready >= d.replicas ? 'status-success' : d.ready > 0 ? 'status-warning' : 'status-error');
-const opened = (v: K8sService) => (v.type === 'LoadBalancer' ? v.ports.filter((p) => s.value?.published.includes(p.port)) : []);
+/** Ports open on this computer (LoadBalancer: its own port, NodePort: the node port; a ClusterIP has its name only). */
+const opened = (v: K8sService) => v.ports.filter((p) => p.local);
 const since = (t: string) => ago(Date.parse(t));
 const matches = (sel: Record<string, string>, labels: Record<string, string>) => Object.keys(sel).length > 0 && Object.entries(sel).every(([k, v]) => labels[k] === v);
 /** A row's dot and second line, by kind. */
@@ -130,7 +131,7 @@ function lineOf(kind: Kind, x: Item): string {
   const d = x as K8sDeployment;
   return `${d.ready}/${d.replicas} ready · ${since(d.created)}`;
 }
-const badgeOf = (kind: Kind, x: Item): number | null => (kind === 'service' ? (opened(x as K8sService)[0]?.port ?? null) : null);
+const badgeOf = (kind: Kind, x: Item): number | null => (kind === 'service' ? (opened(x as K8sService)[0]?.local ?? null) : null);
 
 // ------------------------------------------------------------------ what is picked
 
@@ -338,7 +339,7 @@ const INK = 'text-[var(--primary-ink,var(--color-primary))]';
             <p class="truncate text-xs opacity-60">{{ service.type }} · {{ service.namespace }}</p>
           </div>
           <button v-if="service.url" class="no-drag btn btn-primary btn-sm" :title="service.url" @click="api.openUrl(service.url)">Open</button>
-          <button v-for="p in opened(service)" :key="p.port" class="no-drag btn btn-sm" :class="service.url ? 'btn-ghost' : 'btn-primary'" @click="api.openUrl(`http://localhost:${p.port}`)">{{ service.url ? '' : 'Open ' }}localhost:{{ p.port }}</button>
+          <button v-for="p in opened(service)" :key="p.port" class="no-drag btn btn-sm" :class="service.url ? 'btn-ghost' : 'btn-primary'" @click="api.openUrl(`http://localhost:${p.local}`)">{{ service.url ? '' : 'Open ' }}localhost:{{ p.local }}</button>
         </header>
         <div class="min-h-0 flex-1 overflow-y-auto">
           <div class="mx-auto max-w-4xl space-y-4 p-5">
@@ -359,14 +360,15 @@ const INK = 'text-[var(--primary-ink,var(--color-primary))]';
                       <td class="font-mono text-xs">{{ p.targetPort }}</td>
                       <td class="font-mono text-xs">{{ p.nodePort ?? '—' }}</td>
                       <td class="text-xs">
-                        <a v-if="service.type === 'LoadBalancer' && s?.published.includes(p.port)" class="link link-primary font-mono" @click.prevent="api.openUrl(`http://localhost:${p.port}`)">localhost:{{ p.port }}</a>
-                        <span v-else-if="service.type === 'LoadBalancer'" class="opacity-50">opening…</span>
+                        <a v-if="p.local" class="link link-primary font-mono" @click.prevent="api.openUrl(`http://localhost:${p.local}`)">localhost:{{ p.local }}</a>
+                        <span v-else-if="(service.type === 'LoadBalancer' || service.type === 'NodePort') && p.protocol === 'TCP'" class="opacity-50">opening…</span>
+                        <span v-else-if="service.url && service.type === 'ClusterIP'" class="opacity-50">by its name</span>
                         <span v-else class="opacity-50">inside the cluster only</span>
                       </td>
                     </tr>
                   </tbody>
                 </table>
-                <p v-if="service.type !== 'LoadBalancer'" class="text-xs opacity-55">Only a Service of type <span class="font-mono">LoadBalancer</span> opens on this computer: <span class="selectable font-mono">kubectl expose … --type=LoadBalancer</span>, or <span class="selectable font-mono">kubectl port-forward</span>.</p>
+                <p v-if="service.type === 'ClusterIP'" class="text-xs opacity-55">A <span class="font-mono">ClusterIP</span> Service answers on this computer by its name only. To get a port on <span class="font-mono">localhost</span> too: <span class="selectable font-mono">kubectl expose … --type=LoadBalancer</span> (its own port) or <span class="font-mono">NodePort</span> (the node port).</p>
                 <p v-if="s?.publishError" class="text-xs text-warning">{{ s.publishError }}</p>
               </div>
             </div>
@@ -464,7 +466,7 @@ const INK = 'text-[var(--primary-ink,var(--color-primary))]';
                 <ul class="space-y-2 text-sm">
                   <li class="flex gap-2.5"><span class="mt-0.5" :class="INK">●</span><span>One node (k3s) on DoCatz’s engine — Standard or Lite, nothing else to install.</span></li>
                   <li class="flex gap-2.5"><span class="mt-0.5" :class="INK">●</span><span>Its pods are containers of the same Docker: an image from <span class="font-mono text-xs">docker build</span> runs at once, no registry.</span></li>
-                  <li class="flex gap-2.5"><span class="mt-0.5" :class="INK">●</span><span>A Service of type <span class="font-mono text-xs">LoadBalancer</span> opens on <span class="font-mono text-xs">localhost</span> at its own port, and at <span class="font-mono text-xs">&lt;name&gt;.&lt;namespace&gt;.k8s.docatz.{{ s?.tld ?? 'localhost' }}</span>.</span></li>
+                  <li class="flex gap-2.5"><span class="mt-0.5" :class="INK">●</span><span>Every Service answers at <span class="font-mono text-xs">&lt;name&gt;.&lt;namespace&gt;.k8s.docatz.{{ s?.tld ?? 'localhost' }}</span>; a <span class="font-mono text-xs">LoadBalancer</span> also opens on <span class="font-mono text-xs">localhost</span> at its own port, a <span class="font-mono text-xs">NodePort</span> at its node port.</span></li>
                   <li class="flex gap-2.5"><span class="mt-0.5 opacity-50">●</span><span class="opacity-70">About 500 MB of memory while it is on, and a download of about 90 MB the first time. Off again any time.</span></li>
                 </ul>
               </div>
