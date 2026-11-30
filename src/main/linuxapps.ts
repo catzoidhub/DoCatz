@@ -69,7 +69,7 @@ function desktopApps(): DesktopApp[] {
   for (const dir of dataDirs()) {
     let names: string[] = [];
     try {
-      names = readdirSync(join(dir, 'applications')).filter((n) => n.endsWith('.desktop'));
+      names = readdirSync(join(dir, 'applications')).filter((n) => n.endsWith('.desktop')).sort();
     } catch {
       continue;
     }

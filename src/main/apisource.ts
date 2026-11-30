@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import type { DcApiSource } from '@shared/types';
 
 /**
@@ -27,6 +27,8 @@ const SERVED: { file: RegExp; hint: RegExp; what: string }[] = [
   { file: /^Gemfile$/, hint: /^\s*gem\s+['"](rswag|rswag-api|rswag-ui|grape-swagger|oas_rails|rspec-openapi|rage-rb)['"]/m, what: 'OpenAPI document the app serves' },
 ];
 const ALWAYS = new Set(['fastapi', 'litestar']);
+/** A path inside the project with `/` on every system (Windows' relative() gives `\\`). */
+const slash = (p: string) => p.split(sep).join('/');
 
 const cache = new Map<string, { at: number; v: DcApiSource | null }>();
 
@@ -40,8 +42,9 @@ export function serviceSpec(dir: string | null, service: string | null): string 
     for (const sub of ['', 'docs']) {
       const d = join(dir, base, sub);
       try {
-        const hit = readdirSync(d).find((n) => SPEC.test(n));
-        if (hit) return relative(dir, join(d, hit));
+        // Sorted: Linux lists a folder in no fixed order; `/` on every system (DialCatz takes the path as it is).
+        const hit = readdirSync(d).sort().find((n) => SPEC.test(n));
+        if (hit) return slash(relative(dir, join(d, hit)));
       } catch {
         /* no such folder */
       }
@@ -66,7 +69,7 @@ export function apiSource(dir: string | null, frameworks: string[]): DcApiSource
     if (found || depth > 4 || seen > 4000) return;
     let names: string[];
     try {
-      names = readdirSync(d);
+      names = readdirSync(d).sort();
     } catch {
       return;
     }
@@ -75,13 +78,13 @@ export function apiSource(dir: string | null, frameworks: string[]): DcApiSource
       seen++;
       const p = join(d, n);
       if (SPEC.test(n)) {
-        found = { how: 'file', detail: relative(dir, p) };
+        found = { how: 'file', detail: slash(relative(dir, p)) };
         return;
       }
       const dep = !served && SERVED.find((s) => s.file.test(n));
       if (dep) {
         try {
-          if (statSync(p).size < 2_000_000 && dep.hint.test(readFileSync(p, 'utf8'))) served = { how: 'served', detail: `the ${dep.what} (${relative(dir, p)})` };
+          if (statSync(p).size < 2_000_000 && dep.hint.test(readFileSync(p, 'utf8'))) served = { how: 'served', detail: `the ${dep.what} (${slash(relative(dir, p))})` };
         } catch {
           /* unreadable: skip it */
         }

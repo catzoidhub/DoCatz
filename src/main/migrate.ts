@@ -43,6 +43,7 @@ function known(): { id: DcMigrateSourceId; name: string; hosts: string[]; instal
   const colima = (() => {
     try {
       return readdirSync(join(home, '.colima'))
+        .sort()
         .filter((p) => !p.startsWith('_'))
         .map((p) => `unix://${join(home, '.colima', p, 'docker.sock')}`);
     } catch {

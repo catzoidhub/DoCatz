@@ -329,6 +329,7 @@ function pypiVersion(dirs: string[], name: string): FrameworkVersion | null {
 function pyLibs(lib: string): string[] {
   try {
     return readdirSync(lib)
+      .sort()
       .filter((e) => e.startsWith('python'))
       .map((e) => join(lib, e, 'site-packages'));
   } catch {
