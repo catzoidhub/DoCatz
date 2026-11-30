@@ -30,6 +30,7 @@ import * as ops from './docker/ops';
 import { EngineHost } from './enginehost';
 import { engineConfig } from './engine';
 import { setWslMemory, wslMemory } from './engine/wslconfig';
+import { liteThirdParty } from './engine/lite';
 import { HelperClient } from './helperproto';
 import { ensureHelper, LOGIN_FLAG, removeHelper, RemoteEngine, startHelperFromLogin } from './helperctl';
 import { bridgeWrittenByHelper, forwardBridgeMcatzp } from './bridge';
@@ -215,6 +216,24 @@ app.on('window-all-closed', () => undefined);
 async function quitFromUser(): Promise<void> {
   await updater.installOnQuitDeb();
   app.quit();
+}
+
+/**
+ * Third-party licences (Catzoid #66): the app's own list; with the Lite engine in use on a Mac its guest's list follows
+ * (Alpine packages, the kernel and where its source is, Docker — #106), in one file written next to DoCatz's data.
+ */
+function licencesFile(): string {
+  const own = app.isPackaged ? join(process.resourcesPath, 'third-party-licenses.txt') : join(app.getAppPath(), 'resources', 'third-party-licenses.txt');
+  const guest = process.platform === 'darwin' && engineConfig().kind === 'lite' ? liteThirdParty() : null;
+  if (!guest) return own;
+  try {
+    const file = join(app.getPath('userData'), 'third-party-licenses.txt');
+    const rule = '='.repeat(100);
+    writeFileSync(file, `${readFileSync(own, 'utf8').trimEnd()}\n\n\n${rule}\nThe Lite engine's Linux guest (DoCatz Engine, downloaded when Lite is in use)\n${rule}\n\n${readFileSync(guest, 'utf8').trim()}\n`);
+    return file;
+  } catch {
+    return own;
+  }
 }
 
 function relaunchDoCatz(extra: string[] = []): void {
@@ -551,7 +570,7 @@ function api(): DoCatzApi {
     aiFile: (req, token) => ai.file(req, token),
     aiPreviewFile: async (req) => ai.previewFile(req),
     openUrl: async (url) => {
-      if (url === 'app:licenses') await shell.openPath(app.isPackaged ? join(process.resourcesPath, 'third-party-licenses.txt') : join(app.getAppPath(), 'resources', 'third-party-licenses.txt'));
+      if (url === 'app:licenses') await shell.openPath(licencesFile());
       else if (/^https?:\/\//i.test(url)) await openWeb(url, settings().browser);
     },
     browsers: async () => {
@@ -682,6 +701,7 @@ function api(): DoCatzApi {
     },
     engineStop: () => engine.stop(),
     engineRestart: () => engine.restart(),
+    engineCompact: () => engine.compact(),
     engineReset: async (confirm) => {
       await engine.reset(confirm);
       void refresh();

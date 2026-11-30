@@ -337,6 +337,11 @@ export class LiteBackend implements Backend {
 
 /** Move between DoCatz's engines (TODO #106): Lite brought up for a while beside Standard on a socket of its own, with no
  * ports forwarded (they are Standard's then). Null when there is no Lite disk yet. */
+/** The Lite guest's own list of third-party software (DoCatz Engine's THIRD-PARTY.md), once the guest is downloaded. */
+export const liteThirdParty = (): string | null => {
+  const f = join(guestDir(), 'THIRD-PARTY.md');
+  return existsSync(f) ? f : null;
+};
 export const liteMoveSocket = () => join(vmDir(), 'move-docker.sock');
 export async function startLiteForMove(config: EngineConfig): Promise<string | null> {
   if (!existsSync(dataDisk())) return null;

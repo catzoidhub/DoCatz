@@ -17,7 +17,7 @@ import { k8sRunning } from './k8s';
  * control channel (helperchannel.ts) and keeps only the window, the tray and its own list for showing.
  */
 /** What EngineHost needs of an engine: the Engine itself, or RemoteEngine (helperctl.ts) answered by the helper. */
-export type EngineLike = Pick<Engine, 'up' | 'state' | 'start' | 'stop' | 'restart' | 'reset' | 'configure' | 'cancel' | 'adopt' | 'setupWsl' | 'log' | 'setContext' | 'installCli' | 'setPath' | 'dispose'> & {
+export type EngineLike = Pick<Engine, 'up' | 'state' | 'start' | 'stop' | 'restart' | 'compact' | 'reset' | 'configure' | 'cancel' | 'adopt' | 'setupWsl' | 'log' | 'setContext' | 'installCli' | 'setPath' | 'dispose'> & {
   onChange: (s: EngineState) => void;
   onUp: () => void;
   backend: { watchMounts?: (folders: string[]) => void; trim?: () => Promise<void>; sleeping?: () => Promise<boolean>; sleep?: (maxConnections?: number) => Promise<void>; canSleep?: () => boolean };
@@ -46,7 +46,11 @@ export class EngineHost {
   private eventTimer: ReturnType<typeof setTimeout> | null = null;
   /** Idle sleep (Lite, #106): when the engine last had something to do, and since when nothing runs. */
   private lastActivity = Date.now();
+  /** The idle sleep is announced in bridge.json a few seconds before it happens (see maybeSleep). */
+  private goingToSleep = false;
   private idleSince: number | null = null;
+  /** How long the sleep is announced in bridge.json before it happens (DevCatz keeps what it read for 5 s). */
+  static ANNOUNCE_MS = 6_000;
   static IDLE_SLEEP_MS = Number(process.env.DOCATZ_IDLE_SLEEP_MS) || 15 * 60_000;
 
   constructor(opts: { engine?: EngineLike; serving?: boolean } = {}) {
@@ -108,7 +112,7 @@ export class EngineHost {
       const streams = await updateDatabases(containers).catch((e) => (console.warn('databases:', (e as Error).message), []));
       const k8sHosts = await ops.k8sHosts().catch(() => []);
       await this.domains.setRoutes(containers, streams, [...k8sHosts, ...mockRoutes()]).catch((e) => console.warn('routes:', (e as Error).message));
-      writeBridge(containers, containers.length || up ? 'running' : 'stopped', { httpsPort: this.domains.httpsPort, httpPort: this.domains.httpPort });
+      writeBridge(containers, containers.length || up ? 'running' : 'stopped', { httpsPort: this.domains.httpsPort, httpPort: this.domains.httpPort }, this.goingToSleep);
       this.onList(containers);
       // Last, so nothing of this refresh reaches the socket once the engine is put to sleep.
       void this.maybeSleep(containers);
@@ -178,6 +182,16 @@ export class EngineHost {
     this.idleSince ??= Date.now();
     if (Date.now() - Math.max(this.idleSince, this.lastActivity) < EngineHost.IDLE_SLEEP_MS) return;
     this.idleSince = null;
+    // Announced first (bridge.json `asleep: true`), then a few seconds' wait: DevCatz reads bridge.json at most every 5 s
+    // and leaves a sleeping engine alone, but its background check right after the sleep came before the announcement
+    // and woke Lite again within 6–9 s, every time (Lite on this Mac, run.log 2026-11-30). Anything that happens in
+    // the meantime (an engine event) calls the sleep off.
+    const before = this.lastActivity;
+    this.goingToSleep = true;
+    writeBridge([], 'running', { httpsPort: this.domains.httpsPort, httpPort: this.domains.httpPort }, true);
+    await new Promise((r) => setTimeout(r, EngineHost.ANNOUNCE_MS));
+    this.goingToSleep = false;
+    if (this.lastActivity !== before || !(await this.engine.up())) return void this.refresh();
     // DoCatz's own events stream goes first: ending with the sleep, it refreshed at once, and a ping while systemd still
     // said "active" went to the socket and started Docker again within 0.2 s (Linux on-demand, Hyper-V VM, 2026-11-18).
     // It comes back once the engine answers again (refresh), or right away when the sleep is refused.
@@ -191,7 +205,7 @@ export class EngineHost {
     } catch (e) {
       if (!/in use/i.test((e as Error).message)) console.warn('idle sleep:', (e as Error).message);
       if (watching) void this.watchEvents();
-      return;
+      return void this.refresh();
     }
     this.onEngine(await this.engine.state());
     void this.refresh();
