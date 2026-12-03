@@ -81,7 +81,8 @@ const k8s = new K8s();
 k8s.naming = () => domains.naming();
 // LoadBalancer Services follow the cluster onto 127.0.0.1 (k8s.ts); only while a cluster runs.
 /** Nothing about the cluster may touch the socket of a sleeping engine (it would wake it). */
-const engineAsleep = async () => (await host.engine.backend.sleeping?.().catch(() => false)) === true;
+// Asleep, or on its way to sleep (the host's own word: the backend still says running then): nothing may touch Docker.
+const engineAsleep = async () => host.dozing() || (await host.engine.backend.sleeping?.().catch(() => false)) === true;
 setInterval(() => void engineAsleep().then((a) => (a ? undefined : k8s.syncPublished())).catch(() => undefined), 10_000);
 k8s.onChange = () => void engineAsleep().then((a) => k8s.state(a)).then((s) => send('app:k8s', s)).catch(() => undefined);
 const reporter = new Reporter();

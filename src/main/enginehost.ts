@@ -48,6 +48,16 @@ export class EngineHost {
   private lastActivity = Date.now();
   /** The idle sleep is announced in bridge.json a few seconds before it happens (see maybeSleep). */
   private goingToSleep = false;
+  /**
+   * Put to sleep and not answering since: counts as asleep while the VM is still on its way down ("stopping", which
+   * the backend does not call sleeping yet). Without it the refresh right after the sleep wrote bridge.json as awake
+   * and went on to the routes' reads, and DevCatz's next check woke Lite 12 s later, every time (Mac, 2026-12-03).
+   */
+  private slept = false;
+  /** Asleep or going to sleep by DoCatz's own idle sleep: other checks (Kubernetes) leave Docker alone meanwhile. */
+  dozing(): boolean {
+    return this.goingToSleep || this.slept;
+  }
   private idleSince: number | null = null;
   /** How long the sleep is announced in bridge.json before it happens (DevCatz keeps what it read for 5 s). */
   static ANNOUNCE_MS = 6_000;
@@ -57,7 +67,12 @@ export class EngineHost {
     this.engine = opts.engine ?? new Engine();
     this.serving = opts.serving ?? true;
     ops.setDomainNameLookup(this.domains.nameOf);
-    this.engine.onChange = (s) => this.onEngine(s);
+    this.engine.onChange = (s) => {
+      // Stopped meanwhile: no longer "put to sleep by us" (woken: refresh sees it answer). Not on "starting": right after
+      // the sleep the VM still says running and Docker does not answer, which reads as starting.
+      if (s.status === 'stopped' || s.status === 'missing' || s.status === 'error') this.slept = false;
+      this.onEngine(s);
+    };
     this.engine.onUp = () => {
       if (this.serving) void this.watchEvents();
       void this.refresh();
@@ -100,7 +115,8 @@ export class EngineHost {
       // DialCatz's mocks of DoCatz projects: their names through the proxy, and back in bridge.json (no Docker involved).
       const n = this.domains.naming();
       setBridgeDialcatzMocks(dialcatzMocks(n).map((m) => ({ workspaceId: m.workspaceId, collectionId: m.collectionId, domain: m.domain, url: m.url })));
-      if (!up && (await this.engine.backend.sleeping?.().catch(() => false))) {
+      if (up) this.slept = false;
+      if (!up && (this.slept || (await this.engine.backend.sleeping?.().catch(() => false)))) {
         // Nothing runs while it sleeps; DialCatz's mocks still get their names (no container, no socket).
         await this.domains.setRoutes([], [], mockRoutes()).catch(() => undefined);
         writeBridge([], 'running', { httpsPort: this.domains.httpsPort, httpPort: this.domains.httpPort }, true);
@@ -190,8 +206,12 @@ export class EngineHost {
     this.goingToSleep = true;
     writeBridge([], 'running', { httpsPort: this.domains.httpsPort, httpPort: this.domains.httpPort }, true);
     await new Promise((r) => setTimeout(r, EngineHost.ANNOUNCE_MS));
-    this.goingToSleep = false;
-    if (this.lastActivity !== before || !(await this.engine.up())) return void this.refresh();
+    // Still announced until the sleep is done or called off: a refresh in between rewrote bridge.json as awake.
+    const callOff = () => {
+      this.goingToSleep = false;
+      void this.refresh();
+    };
+    if (this.lastActivity !== before || !(await this.engine.up())) return callOff();
     // DoCatz's own events stream goes first: ending with the sleep, it refreshed at once, and a ping while systemd still
     // said "active" went to the socket and started Docker again within 0.2 s (Linux on-demand, Hyper-V VM, 2026-11-18).
     // It comes back once the engine answers again (refresh), or right away when the sleep is refused.
@@ -205,8 +225,11 @@ export class EngineHost {
     } catch (e) {
       if (!/in use/i.test((e as Error).message)) console.warn('idle sleep:', (e as Error).message);
       if (watching) void this.watchEvents();
-      return void this.refresh();
+      return callOff();
     }
+    this.slept = true;
+    this.goingToSleep = false;
+    writeBridge([], 'running', { httpsPort: this.domains.httpsPort, httpPort: this.domains.httpPort }, true);
     this.onEngine(await this.engine.state());
     void this.refresh();
   }

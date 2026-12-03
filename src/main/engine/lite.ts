@@ -67,7 +67,7 @@ function control<T = unknown>(method: string, params?: unknown, timeoutMs = 10_0
   });
 }
 
-type VmmStatus = { state: 'starting' | 'running' | 'stopping' | 'stopped' | 'error' | 'sleeping'; version?: string; guest?: { docker?: boolean; bootMs?: number } };
+type VmmStatus = { state: 'starting' | 'running' | 'stopping' | 'stopped' | 'error' | 'sleeping'; version?: string; guest?: { docker?: boolean; bootMs?: number }; asleep?: { answered?: number; answers?: boolean } };
 type Saved = { cpus: number; memoryMiB: number; diskGiB: number; rosetta: boolean };
 
 export class LiteBackend implements Backend {
@@ -264,7 +264,9 @@ export class LiteBackend implements Backend {
 
   async sleeping(): Promise<boolean> {
     const s = await control<VmmStatus>('status', undefined, 2000).catch(() => null);
-    return s?.state === 'sleeping';
+    // On its way to sleep ("stopping" while docatz-vmm already answers for Docker) counts too: a ping then got the vmm's
+    // own answer, read as "awake again", and DoCatz's next reads woke Lite at once (Mac, 2026-12-03).
+    return s?.state === 'sleeping' || (s?.state === 'stopping' && s.asleep?.answers === true);
   }
 
   /** Idle sleep (docatz-vmm `sleep`): the guest stops, its memory goes back to the Mac, the socket stays and wakes it. */
