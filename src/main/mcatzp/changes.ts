@@ -6,6 +6,7 @@ import { taskPercent } from '../../shared/task';
 import { type EngineReads, envNames, knownSecrets, projectFiles, reply, type Scopes } from './actions';
 import { MASK, maskText } from './mask';
 import { isLinux } from '../platform';
+import { mainLog } from '../mainlog';
 
 /**
  * DoCatz's changes for MCatzP (TODO #94): each calls the same `api()` method its UI uses and asks first, in a dialog
@@ -750,6 +751,7 @@ export function changeActions(api: DoCatzApi, scopes: Scopes, reads: EngineReads
       if (u.status !== 'available') throw new Error('There is no update to download (check_for_updates asks)');
       return { title: `Download DoCatz ${u.version}?`, facts: fact('Then', 'You install it'), page: null };
     }, async () => {
+      mainLog('update: download asked through MCatzP (download_update)');
       void api.updateDownload().catch(() => undefined);
       return ok({ downloading: true });
     }),

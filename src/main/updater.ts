@@ -259,6 +259,9 @@ export class Updater {
 
   async download(): Promise<void> {
     if (this.state.status !== 'available' && this.state.status !== 'error') return;
+    // Who asked shows next to it in the log (the window's Update now, or MCatzP's download_update): an update that
+    // installed with nobody at the PC (MARK-7, 2026-12-03) could not be traced.
+    mainLog(`update: downloading ${this.state.version ?? ''}`);
     // The download goes through catzoid.com/updates/docatz/<file>, which redirects to GitHub's release assets, and
     // electron-updater keeps these headers across that redirect: none on the download (Catzoid #90, as DevCatz c3cda70).
     // The next check (feed) sets them again.
@@ -292,6 +295,7 @@ export class Updater {
   relaunch: () => void = () => undefined;
 
   async install(now: boolean): Promise<void> {
+    mainLog(`update: ${now ? 'Restart now' : 'Install when DoCatz quits'} (${this.state.status})`);
     if (this.state.status !== 'downloaded' || !now) return; // not now: installs when DoCatz quits
     // Linux .deb: installed first (one password, waits for another package manager), so a cancel or a refusal leaves
     // the engine and everything else running.
@@ -351,7 +355,10 @@ export class Updater {
     if (typeof patch.notify === 'boolean') next.notify = patch.notify;
     if (patch.channel === 'stable' || patch.channel === 'beta') next.channel = patch.channel;
     if (typeof patch.dialog === 'boolean') next.dialog = patch.dialog;
-    if (typeof patch.promptAt === 'number' && Number.isFinite(patch.promptAt)) next.promptAt = Math.min(patch.promptAt, Date.now());
+    if (typeof patch.promptAt === 'number' && Number.isFinite(patch.promptAt)) {
+      next.promptAt = Math.min(patch.promptAt, Date.now());
+      mainLog(`update: What's New opened by itself (${this.state.version ?? ''} ${this.state.status})`);
+    }
     save(next);
     this.set({});
     return this.get();

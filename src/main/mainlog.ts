@@ -1,4 +1,4 @@
-import { app } from 'electron';
+import type { App } from 'electron';
 import { appendFileSync, mkdirSync, renameSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { format } from 'node:util';
@@ -10,15 +10,12 @@ import { format } from 'node:util';
  * "quitting" line was ended from outside (Task Manager, a scheduled task's job, the system) or crashed.
  */
 const MAX = 2 * 1024 * 1024;
+/** Set by startMainLog: before it (and in tests, which load no Electron) nothing is written. */
 let file = '';
 
 export function mainLog(...args: unknown[]): void {
   try {
-    if (!file) {
-      const dir = join(app.getPath('userData'), 'logs');
-      mkdirSync(dir, { recursive: true });
-      file = join(dir, 'main.log');
-    }
+    if (!file) return;
     try {
       if (statSync(file).size > MAX) renameSync(file, `${file}.1`);
     } catch {
@@ -31,7 +28,14 @@ export function mainLog(...args: unknown[]): void {
 }
 
 /** Starts the log: the version and how DoCatz was started, then console.warn / console.error go to it as well. */
-export function startMainLog(): void {
+export function startMainLog(app: App): void {
+  const dir = join(app.getPath('userData'), 'logs');
+  try {
+    mkdirSync(dir, { recursive: true });
+  } catch {
+    /* written where it can be */
+  }
+  file = join(dir, 'main.log');
   mainLog(`DoCatz ${app.getVersion()} started (pid ${process.pid}, ${process.platform} ${process.arch}) ${process.argv.slice(1).join(' ')}`.trim());
   for (const level of ['warn', 'error'] as const) {
     const orig = console[level].bind(console);

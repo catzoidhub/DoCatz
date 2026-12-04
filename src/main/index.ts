@@ -194,7 +194,7 @@ if (process.argv.includes(LOGIN_FLAG)) {
   if (helperMode) startHelperFromLogin();
   app.exit(0);
 } else if (!app.requestSingleInstanceLock()) app.exit(0);
-else startMainLog();
+else startMainLog(app);
 app.on('second-instance', (_e, argv) => {
   const link = argv.find((a) => a.startsWith('docatz://'));
   if (link) handleLink(link);
