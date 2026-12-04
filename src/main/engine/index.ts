@@ -162,6 +162,7 @@ export class Engine {
       message,
       needs: b.needs ?? null,
       prereqs: b.prereqs ?? null,
+      gpu: b.gpu ?? null,
       config: c,
       pending: b.status === 'running' || b.status === 'stopped' ? pending : [],
       host,
@@ -316,6 +317,13 @@ export class Engine {
       if (wasUp) void this.start().catch(() => undefined);
     }
     return { before, after: disk() };
+  }
+
+  /** Linux: the GPU's container toolkit (one password); Docker Engine restarts with its `nvidia` driver. */
+  async installGpu(): Promise<void> {
+    if (!this.backend.installGpu) throw new Error('Setting up the GPU is for Linux; on Windows DoCatz does it by itself');
+    await this.backend.installGpu();
+    void this.changed();
   }
 
   /** Stop, apply the settings saved while it ran (pending), start. */

@@ -709,6 +709,7 @@ function api(): DoCatzApi {
     engineStop: () => engine.stop(),
     engineRestart: () => engine.restart(),
     engineCompact: () => engine.compact(),
+    engineGpuInstall: () => engine.installGpu(),
     engineReset: async (confirm) => {
       await engine.reset(confirm);
       void refresh();

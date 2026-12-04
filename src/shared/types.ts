@@ -314,6 +314,23 @@ export interface EnginePrereqs {
   /** WSL 2 can run the engine. */
   wsl: boolean;
 }
+/**
+ * A GPU for containers. Windows: NVIDIA through WSL (the Windows driver brings /dev/dxg and CUDA's libraries), offered
+ * to Docker as a CDI device. Linux: the system's GPU, through NVIDIA's (or AMD's) container toolkit. macOS: none —
+ * macOS gives no GPU to a Linux VM.
+ */
+export interface EngineGpu {
+  vendor: 'nvidia' | 'amd';
+  /** "NVIDIA GeForce RTX 4060". */
+  name: string;
+  /** Containers get it now (`--gpus all`, compose `driver: nvidia`). */
+  ready: boolean;
+  /** Not ready: what is missing, in plain words. */
+  note: string | null;
+  /** Not ready and DoCatz can set it up (Linux: the container toolkit, one password). */
+  canInstall: boolean;
+}
+
 export interface EngineState {
   backend: EngineBackendId;
   status: EngineStatus;
@@ -332,6 +349,8 @@ export interface EngineState {
   diskMinGiB: number;
   /** DOCKER_HOST for the engine: unix:///…/docker.sock or npipe:////./pipe/docatz_engine. */
   dockerHost: string;
+  /** The GPU containers can use (`--gpus all`, compose `driver: nvidia`), when the computer has one. */
+  gpu: EngineGpu | null;
   /** Docker inside the VM, when it answers. */
   docker: { version: string; apiVersion: string; os: string; kernel: string; arch: string; cpus: number; memory: number } | null;
   /** The VM manager (Lima / WSL) and the VM's folder. */
@@ -1049,6 +1068,8 @@ export interface DoCatzApi {
   engineSetUp(kind: 'standard' | 'lite', sizes?: Pick<EngineConfig, 'cpus' | 'memoryGiB' | 'diskGiB'>): Promise<void>;
   engineStop(): Promise<void>;
   engineRestart(): Promise<void>;
+  /** Linux: sets up the GPU's container toolkit (one password), then Docker Engine restarts. */
+  engineGpuInstall(): Promise<void>;
   /** Windows (TODO #5): gives the disk space Linux freed back to Windows (stop, diskpart, start). Sizes in bytes. */
   engineCompact(): Promise<{ before: number; after: number }>;
   /** Deletes the VM and its disk (every container, image and volume); `confirm` must be "reset". */
@@ -1174,7 +1195,7 @@ export interface DoCatzApi {
 /** Every method of the bridge, registered as `docatz:<name>` IPC handlers. */
 export const API_METHODS: (keyof DoCatzApi)[] = [
   'appInfo', 'aboutInfo', 'updateState', 'updateCheck', 'updateNotes', 'updateDownload', 'updateCancel', 'updateSkip', 'updateInstall', 'updateConfigure', 'ratingSend', 'ratingRefresh', 'heardSources', 'heardPreview', 'heardSend', 'reportPreview', 'reportSend', 'captureWindow', 'reportError', 'reportSettings', 'reportConfigure', 'uninstallPlan', 'uninstallRun', 'settings', 'setSettings', 'setAiKey', 'aiModels', 'aiProbe', 'aiTest', 'aiCancel', 'aiAsk', 'aiPreviewAsk', 'aiExplainLog', 'aiPreviewLog', 'aiFile', 'aiPreviewFile', 'openUrl', 'browsers', 'reveal', 'openSibling', 'mcatzpActivity', 'mcatzpClearActivity', 'mcatzpRevoke', 'mcatzpSetup', 'mcatzpInstall', 'mcatzpUninstall', 'mcatzpInstallCancel', 'mcatzpApprovals', 'mcatzpTargets', 'mcatzpAddToClient', 'mcatzpRemoveFromClient', 'mcatzpUpdate', 'mcatzpPending', 'mcatzpAnswer', 'copyText', 'apiSource', 'dialcatzMocks', 'socketLink', 'siblingVersions', 'migrateSources', 'migrateInventory', 'migrateRun', 'migrateCancel', 'devcatzGateways', 'databases', 'siblingInstall', 'siblingInstallCancel', 'runInTerminal',
-  'engineState', 'engineStart', 'engineSetUp', 'engineStop', 'engineRestart', 'engineCompact', 'engineReset', 'engineConfigure', 'engineCancel', 'engineSetupWsl', 'restartComputer', 'wslMemory', 'wslMemorySet', 'engineLog', 'contextSet', 'cliInstall', 'cliPath', 'diskUsage',
+  'engineState', 'engineStart', 'engineSetUp', 'engineStop', 'engineRestart', 'engineGpuInstall', 'engineCompact', 'engineReset', 'engineConfigure', 'engineCancel', 'engineSetupWsl', 'restartComputer', 'wslMemory', 'wslMemorySet', 'engineLog', 'contextSet', 'cliInstall', 'cliPath', 'diskUsage',
   'containers', 'container', 'containerEnv', 'containerAction', 'containerRemove', 'stats', 'logsFollow', 'logsStop', 'termOpen', 'termInput', 'termResize', 'termClose', 'files', 'fileSave', 'projects', 'composePick', 'composeRun', 'composeProject', 'runCancel', 'activeJobs', 'k8sState', 'k8sStart', 'k8sStop', 'k8sRemove', 'k8sWorkloads', 'k8sDeletePod', 'k8sPodLogs', 'k8sInstallKubectl', 'readText', 'writeText',
   'images', 'imageRemove', 'imagePull', 'volumes', 'volumeRemove', 'volumeWriters', 'volumeExport', 'volumeImportPick', 'volumeImport', 'volumeCancel', 'imageExport', 'imageImportPick', 'imageImport', 'networks', 'networkRemove', 'prunePreview', 'prune',
   'projectPrefs', 'setProjectPrefs',

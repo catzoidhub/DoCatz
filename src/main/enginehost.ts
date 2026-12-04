@@ -17,7 +17,7 @@ import { k8sRunning } from './k8s';
  * control channel (helperchannel.ts) and keeps only the window, the tray and its own list for showing.
  */
 /** What EngineHost needs of an engine: the Engine itself, or RemoteEngine (helperctl.ts) answered by the helper. */
-export type EngineLike = Pick<Engine, 'up' | 'state' | 'start' | 'stop' | 'restart' | 'compact' | 'reset' | 'configure' | 'cancel' | 'adopt' | 'setupWsl' | 'log' | 'setContext' | 'installCli' | 'setPath' | 'dispose'> & {
+export type EngineLike = Pick<Engine, 'up' | 'state' | 'start' | 'stop' | 'restart' | 'compact' | 'installGpu' | 'reset' | 'configure' | 'cancel' | 'adopt' | 'setupWsl' | 'log' | 'setContext' | 'installCli' | 'setPath' | 'dispose'> & {
   onChange: (s: EngineState) => void;
   onUp: () => void;
   backend: { watchMounts?: (folders: string[]) => void; trim?: () => Promise<void>; sleeping?: () => Promise<boolean>; sleep?: (maxConnections?: number) => Promise<void>; canSleep?: () => boolean };

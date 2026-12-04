@@ -1,4 +1,4 @@
-import type { EngineBackendId, EngineConfig, EnginePrereqs, EngineStatus } from '@shared/types';
+import type { EngineBackendId, EngineConfig, EngineGpu, EnginePrereqs, EngineStatus } from '@shared/types';
 
 /**
  * The VM layer behind one interface (DoCatz TODO #1 / #29): Lima on Apple's Virtualization.framework on macOS, a
@@ -19,6 +19,8 @@ export interface BackendStatus {
   needs?: 'install-wsl' | 'restart' | null;
   /** Windows: what the engine stands on, checked one by one. */
   prereqs?: EnginePrereqs;
+  /** The GPU containers can use, when there is one. */
+  gpu?: EngineGpu | null;
 }
 
 /** A step of a setup / start, for the progress shown in the window. */
@@ -59,6 +61,8 @@ export interface Backend {
   canSleep?(): boolean;
   /** Linux: turns on-demand Docker on or off in the system (socket activation, the idle stop's permission). */
   setOnDemand?(on: boolean): Promise<void>;
+  /** Linux: sets up the GPU's container toolkit (one password), so `--gpus all` reaches it. */
+  installGpu?(): Promise<void>;
   /** `maxConnections`: the Docker connections DoCatz itself holds (its events stream); more open = someone is using it, refused. */
   sleep?(maxConnections?: number): Promise<void>;
   /** Stops anything DoCatz itself keeps running for the engine (Windows: the relay) when DoCatz quits. */

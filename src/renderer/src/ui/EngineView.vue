@@ -168,6 +168,16 @@ const copy = (t: string) => {
               <button v-else-if="!['unsupported', 'starting', 'stopping'].includes(s.status) && (!s.task || s.task.error)" class="btn btn-primary btn-sm" @click="run('start', () => api.engineStart())">{{ s.status === 'missing' ? (isSystem ? 'Install Docker Engine' : 'Set up and start') : s.task?.error ? 'Try again' : 'Start' }}</button>
               <button v-else-if="s.task && !s.task.error && !wslTask" class="btn btn-ghost btn-sm" @click="api.engineCancel()">Cancel</button>
             </div>
+            <!-- GPU for containers: Windows' NVIDIA through WSL; Linux's through its container toolkit (set up here) -->
+            <div v-if="s.gpu" class="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+              <span class="badge badge-sm badge-soft" :class="s.gpu.ready ? 'badge-success' : 'badge-warning'">GPU</span>
+              <span class="selectable font-medium">{{ s.gpu.name }}</span>
+              <span v-if="s.gpu.ready" class="text-xs opacity-60">containers can use it: <span class="selectable font-mono">--gpus all</span>, or compose <span class="selectable font-mono">driver: {{ s.gpu.vendor }}</span></span>
+              <span v-else class="text-xs opacity-70">{{ s.gpu.note }}</span>
+              <button v-if="!s.gpu.ready && s.gpu.canInstall" class="btn btn-sm ml-auto" :disabled="!!busy" @click="run('gpu', () => api.engineGpuInstall(), 'The GPU is ready for containers')">
+                <span v-if="busy === 'gpu'" class="loading loading-spinner loading-xs" />Set up the GPU
+              </button>
+            </div>
             <!-- WSL's own install shows in the card above -->
             <p v-if="s.needs" class="text-sm opacity-70">The engine starts once WSL is ready (above).</p>
             <p v-else-if="s.message && s.status !== 'running'" class="text-sm opacity-70">{{ s.message }}</p>

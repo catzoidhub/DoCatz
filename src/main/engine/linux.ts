@@ -1,7 +1,7 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { userInfo } from 'node:os';
-import type { EngineConfig } from '@shared/types';
+import type { EngineConfig, EngineGpu } from '@shared/types';
 import { Cancelled } from '../download';
 import { runAsRootLinux, shq } from '../linuxadmin';
 import { LINUX_SOCKET } from '../paths';
@@ -47,6 +47,44 @@ async function socketOpen(): Promise<boolean> {
   return (await run('/bin/sh', ['-c', `[ -r ${shq(LINUX_SOCKET)} ] && [ -w ${shq(LINUX_SOCKET)} ]`], { timeout: 5000 })).code === 0;
 }
 
+/** PCI display devices by vendor (0x10de NVIDIA, 0x1002 AMD), read from /sys. */
+function pciVendors(): Set<string> {
+  const out = new Set<string>();
+  try {
+    for (const d of readdirSync('/sys/bus/pci/devices')) {
+      try {
+        if (!readFileSync(`/sys/bus/pci/devices/${d}/class`, 'utf8').startsWith('0x03')) continue; // display controllers
+        out.add(readFileSync(`/sys/bus/pci/devices/${d}/vendor`, 'utf8').trim());
+      } catch {
+        /* a device without those files */
+      }
+    }
+  } catch {
+    /* no /sys (a container) */
+  }
+  return out;
+}
+const onPath = (bin: string) => (process.env.PATH ?? '/usr/bin:/bin').split(':').some((d) => existsSync(`${d}/${bin}`)) || existsSync(`/usr/bin/${bin}`);
+const cdiSpec = (name: string) => ['/etc/cdi', '/var/run/cdi'].some((d) => { try { return readdirSync(d).some((f) => f.startsWith(name)); } catch { return false; } });
+
+async function findGpu(): Promise<EngineGpu | null> {
+  const vendors = pciVendors();
+  if (vendors.has('0x10de') || onPath('nvidia-smi')) {
+    const smi = onPath('nvidia-smi') ? await run('nvidia-smi', ['-L'], { timeout: 8000 }).catch(() => null) : null;
+    const name = smi?.code === 0 ? smi.stdout.split('\n').find((l) => l.startsWith('GPU '))?.replace(/^GPU \d+: /, '').replace(/ \(UUID.*$/, '').trim() : undefined;
+    if (!name) return { vendor: 'nvidia', name: 'NVIDIA GPU', ready: false, note: "NVIDIA's driver is not installed or not loaded: install it from your distribution (Additional Drivers on Ubuntu), restart, then come back here.", canInstall: false };
+    // Docker's `nvidia` driver exists only when the toolkit's hook is on the PATH, and reaches the GPU through its CDI spec or the runtime hook.
+    const ready = (onPath('nvidia-cdi-hook') && cdiSpec('nvidia')) || onPath('nvidia-container-runtime-hook');
+    const apt = existsSync('/usr/bin/apt-get') || existsSync('/usr/bin/dnf');
+    return { vendor: 'nvidia', name, ready, note: ready ? null : `Containers cannot use it yet: NVIDIA's container toolkit is not set up.${apt ? '' : ' Install nvidia-container-toolkit from NVIDIA, then restart Docker Engine.'}`, canInstall: !ready && apt };
+  }
+  if (vendors.has('0x1002') && existsSync('/dev/kfd')) {
+    const ready = cdiSpec('amd');
+    return { vendor: 'amd', name: 'AMD GPU (ROCm)', ready, note: ready ? null : "Containers cannot use it yet: set up AMD's container toolkit (amd-ctk cdi generate), then restart Docker Engine.", canInstall: false };
+  }
+  return null;
+}
+
 export class LinuxBackend implements Backend {
   readonly id = 'system' as const;
   /** What a start shows: installing when Docker Engine is missing (user, 2026-11-10: a notice and a button for it). */
@@ -82,7 +120,7 @@ export class LinuxBackend implements Backend {
 
   async status(): Promise<BackendStatus> {
     await this.probeSocket();
-    const base = { manager: await this.version(), dir: this.installed() ? '/var/lib/docker' : '', running: null };
+    const base = { manager: await this.version(), dir: this.installed() ? '/var/lib/docker' : '', running: null, gpu: await this.gpu() };
     if (!this.installed()) return { ...base, status: 'missing', message: 'DoCatz runs your containers on Docker Engine, which is not on this computer yet. DoCatz can install it from your package manager (docker.io and Docker Compose): one password prompt, then a few minutes.' };
     if (await this.sleeping()) return { ...base, status: 'sleeping', message: 'Docker Engine is off until something uses it; it starts in about a second.' };
     const active = await systemctl('is-active', 'docker');
@@ -162,6 +200,42 @@ command -v setfacl >/dev/null 2>&1 && setfacl -m u:${user}:rw ${sock} || true`,
   }
 
   /** Turns on-demand Docker on (socket activation, not at boot, the idle stop's polkit rule) or back off — one password. */
+  /**
+   * The computer's GPU for containers (user, 2026-12-04: as on Windows). Linux's Docker reaches it through the vendor's
+   * container toolkit: NVIDIA's (nvidia-container-toolkit: its CDI spec and hook make Docker's `nvidia` driver, so
+   * `--gpus all` and compose `driver: nvidia` work), AMD's (amd-ctk's CDI spec). Looked at once a minute at most.
+   */
+  async gpu(): Promise<EngineGpu | null> {
+    if (this.gpuSeen && Date.now() - this.gpuSeen.at < 60_000) return this.gpuSeen.v;
+    const v = await findGpu().catch(() => null);
+    this.gpuSeen = { at: Date.now(), v };
+    return v;
+  }
+  private gpuSeen: { at: number; v: EngineGpu | null } | null = null;
+
+  /**
+   * NVIDIA's container toolkit from NVIDIA's own repository (apt or dnf), its CDI spec, then Docker Engine restarts so
+   * its `nvidia` driver appears: one password. The driver itself stays the distribution's (Additional Drivers).
+   */
+  async installGpu(): Promise<void> {
+    const apt = existsSync('/usr/bin/apt-get');
+    if (!apt && !existsSync('/usr/bin/dnf')) throw new Error('DoCatz sets up the GPU on Ubuntu / Debian (apt) and Fedora (dnf): install nvidia-container-toolkit from NVIDIA, then restart Docker Engine.');
+    const repo = 'https://nvidia.github.io/libnvidia-container';
+    const add = apt
+      ? [
+          `curl -fsSL ${repo}/gpgkey | gpg --dearmor --yes -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg`,
+          `curl -fsSL ${repo}/stable/deb/nvidia-container-toolkit.list | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' > /etc/apt/sources.list.d/nvidia-container-toolkit.list`,
+          'apt-get update -o Dpkg::Lock::Timeout=180',
+          'apt-get install -y nvidia-container-toolkit',
+        ]
+      : [`curl -fsSL ${repo}/stable/rpm/nvidia-container-toolkit.repo > /etc/yum.repos.d/nvidia-container-toolkit.repo`, 'dnf install -y nvidia-container-toolkit'];
+    const script = [...add, 'mkdir -p /etc/cdi', 'nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml', 'systemctl is-active --quiet docker && systemctl restart docker || true'].join('\n');
+    const r = await runAsRootLinux(script);
+    this.gpuSeen = null;
+    if (r.cancelled) throw new Error('Cancelled');
+    if (!r.ok) throw new Error(`The GPU could not be set up: ${lastLine(r.message)}`);
+  }
+
   async setOnDemand(on: boolean): Promise<void> {
     const user = shq(userInfo().username);
     const rule = `polkit.addRule(function (action, subject) {

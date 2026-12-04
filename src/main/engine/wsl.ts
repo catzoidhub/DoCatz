@@ -3,7 +3,7 @@ import { closeSync, existsSync, openSync, readFileSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { tmpdir, uptime } from 'node:os';
 import { join } from 'node:path';
-import type { EngineConfig } from '@shared/types';
+import type { EngineConfig, EngineGpu } from '@shared/types';
 import { wslRootfs } from '../components';
 import { fetchPinned } from '../download';
 import { docatzDir, ENGINE_PIPE } from '../paths';
@@ -69,6 +69,41 @@ function locked(file: string): boolean {
     return /EBUSY|EPERM|EACCES/.test((e as NodeJS.ErrnoException).code ?? '');
   }
 }
+/** The CDI spec for WSL's NVIDIA GPU (see setUpGpu). */
+const NVIDIA_CDI = `cdiVersion: 0.5.0
+kind: nvidia.com/gpu
+devices:
+  - name: all
+    containerEdits:
+      deviceNodes:
+        - path: /dev/dxg
+containerEdits:
+  env:
+    - NVIDIA_VISIBLE_DEVICES=void
+  mounts:
+    - hostPath: /usr/lib/wsl
+      containerPath: /usr/lib/wsl
+      options: [ro, nosuid, nodev, rbind]
+    - hostPath: /usr/lib/wsl/lib
+      containerPath: /usr/local/nvidia/lib64
+      options: [ro, nosuid, nodev, rbind]
+`;
+/**
+ * Writes the spec and the marker when WSL brings an NVIDIA GPU (says "nvidia"), removes them when it does not. WSL's
+ * nvidia-smi is a glibc program and does not run in DoCatz's Alpine distro (Windows PC, 2026-12-04): the GPU is told by
+ * its device and CUDA's library, and named by Windows' own nvidia-smi.exe.
+ */
+const GPU_SETUP = [
+  'if [ -e /dev/dxg ] && [ -e /usr/lib/wsl/lib/libcuda.so.1 ]; then',
+  '  mkdir -p /etc/cdi',
+  `  cat > /etc/cdi/nvidia.yaml <<'DOCATZ_CDI'\n${NVIDIA_CDI}DOCATZ_CDI`,
+  "  printf '#!/bin/sh\\n# DoCatz: tells dockerd the NVIDIA CDI spec (/etc/cdi/nvidia.yaml) is there; the spec runs no hook.\\nexit 0\\n' > /usr/local/bin/nvidia-cdi-hook",
+  '  chmod 755 /usr/local/bin/nvidia-cdi-hook',
+  '  echo nvidia',
+  'else',
+  '  rm -f /etc/cdi/nvidia.yaml /usr/local/bin/nvidia-cdi-hook',
+  'fi',
+].join('\n');
 /** Whether DoCatz's distro has a sparse disk: 'sparse', 'refused' (WSL says unsafe) or 'unsupported' (older WSL). */
 const SPARSE_KEY = 'wslSparse';
 /** When DoCatz installed WSL: until Windows has restarted since, the engine waits for that restart. */
@@ -185,9 +220,14 @@ export class WslBackend implements Backend {
     }
     const prereqs = { virtualization, wsl: true, wslInstalled: true };
     if (!(await this.distroExists())) return { status: 'missing', message: 'No engine yet — Start sets it up.', manager, dir: distroDir(), running: null, prereqs };
-    if (this.asleep && this.relay) return { status: 'sleeping', message: 'Asleep after a while with nothing running, its memory back with Windows; it wakes in a few seconds when something uses Docker.', manager, dir: distroDir(), running: null, prereqs };
+    if (this.asleep && this.relay) return { status: 'sleeping', message: 'Asleep after a while with nothing running, its memory back with Windows; it wakes in a few seconds when something uses Docker.', manager, dir: distroDir(), running: null, prereqs, gpu: this.gpu };
     const up = this.daemon !== null && this.daemon.exitCode === null && this.relay !== null;
-    return { status: up ? 'running' : 'stopped', message: '', manager, dir: distroDir(), running: null, prereqs };
+    // Found running (DoCatz reopened, the helper took over): the GPU is looked at once, as a start does.
+    if (up && !this.gpuSeen) {
+      this.gpuSeen = true;
+      void this.setUpGpu().catch(() => undefined);
+    }
+    return { status: up ? 'running' : 'stopped', message: '', manager, dir: distroDir(), running: null, prereqs, gpu: this.gpu };
   }
 
   /**
@@ -267,6 +307,7 @@ export class WslBackend implements Backend {
     }
     r.step(2);
     await this.makeSparse();
+    await this.setUpGpu().catch((e) => console.warn('gpu:', (e as Error).message));
     await this.startDaemon(r.signal);
     this.asleep = false;
     r.step(3);
@@ -313,6 +354,28 @@ export class WslBackend implements Backend {
       });
     });
   }
+
+  /**
+   * NVIDIA GPU for containers (user, 2026-12-04: ocr-gateway on the Windows PC): WSL already brings the Windows driver
+   * in — /dev/dxg and CUDA's libraries in /usr/lib/wsl/lib — so no toolkit is installed. DoCatz writes a CDI spec
+   * (/etc/cdi/nvidia.yaml: the device, those libraries, also at /usr/local/nvidia/lib64 where CUDA images look) and
+   * puts `nvidia-cdi-hook` on the PATH: Docker registers its `nvidia` driver (`--gpus all`, compose `driver: nvidia`)
+   * only when that program exists, and the spec itself runs no hook. Every start, before dockerd: a GPU added or gone
+   * since is followed. Standard and Lite share the distro, so both get it.
+   */
+  private async setUpGpu(): Promise<void> {
+    const r = await inDistro(GPU_SETUP, { timeout: 30_000 });
+    if (!/\bnvidia\b/.test(text(r.stdout))) {
+      this.gpu = null;
+    } else {
+      const smi = await run('nvidia-smi.exe', ['-L'], { timeout: 10_000 }).catch(() => null);
+      const name = text(smi?.stdout ?? '').split('\n').map((l) => l.trim()).find((l) => l.startsWith('GPU '))?.replace(/^GPU \d+: /, '').replace(/ \(UUID.*$/, '');
+      this.gpu = { vendor: 'nvidia', name: name || 'NVIDIA GPU', ready: true, note: null, canInstall: false };
+    }
+    this.gpuSeen = true;
+  }
+  private gpuSeen = false;
+  private gpu: EngineGpu | null = null;
 
   /**
    * The distro's disk gives freed space back to Windows (TODO #5): a sparse ext4.vhdx shrinks when Linux trims it (after
