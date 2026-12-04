@@ -31,9 +31,10 @@ import { EngineHost } from './enginehost';
 import { engineConfig } from './engine';
 import { setWslMemory, wslMemory } from './engine/wslconfig';
 import { liteThirdParty } from './engine/lite';
+import { mainLog, startMainLog } from './mainlog';
 import { HelperClient } from './helperproto';
 import { ensureHelper, LOGIN_FLAG, removeHelper, RemoteEngine, startHelperFromLogin } from './helperctl';
-import { bridgeWrittenByHelper, forwardBridgeMcatzp } from './bridge';
+import { bridgeWrittenByHelper, forwardBridgeMcatzp, writeBridge } from './bridge';
 import { devcatzGateways } from './gateways';
 import { Reporter } from './reporter';
 import { run } from './proc';
@@ -193,6 +194,7 @@ if (process.argv.includes(LOGIN_FLAG)) {
   if (helperMode) startHelperFromLogin();
   app.exit(0);
 } else if (!app.requestSingleInstanceLock()) app.exit(0);
+else startMainLog();
 app.on('second-instance', (_e, argv) => {
   const link = argv.find((a) => a.startsWith('docatz://'));
   if (link) handleLink(link);
@@ -246,6 +248,7 @@ function relaunchDoCatz(extra: string[] = []): void {
 let leaving = false;
 app.on('before-quit', () => {
   leaving = true;
+  if (updater.get().status === 'downloaded') mainLog(`update ${updater.get().version ?? ''} downloaded: it installs as DoCatz quits`);
   mcatzp?.quit();
   for (const stop of follows.values()) stop();
   for (const t of terms.values()) t.socket.destroy();
@@ -255,6 +258,9 @@ app.on('before-quit', () => {
   if (process.platform === 'win32' && helper?.connected && updater.get().status === 'downloaded') void helper.call('helper.quit', false).catch(() => undefined);
   // With the helper the engine, the proxy and bridge.json stay (#107); RemoteEngine only closes the channel.
   engine.dispose();
+  // Windows without the helper: dockerd and the engine's pipe end with DoCatz — bridge.json says so, rather than
+  // `engine: running` for an engine nobody answers for (DevCatz, MARK-7, 2026-12-03).
+  if (process.platform === 'win32' && !helper) writeBridge([], 'stopped', { httpsPort: domains.httpsPort, httpPort: domains.httpPort });
   tray.destroy();
 });
 

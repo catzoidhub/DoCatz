@@ -5,6 +5,7 @@ import type { DcReleaseNotes, DcUpdateChannel, DcUpdateSettings, DcUpdateState }
 import { store } from './store';
 import { siteBase } from './shared';
 import { platformId } from './companion';
+import { mainLog } from './mainlog';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runAsRootLinux, shq } from './linuxadmin';
@@ -94,6 +95,7 @@ export class Updater {
       this.set({ status: 'downloading', progress: { percent: p.percent, transferred: p.transferred, total: p.total, bytesPerSecond: p.bytesPerSecond } }),
     );
     autoUpdater.on('update-downloaded', () => {
+      mainLog(`update ${this.state.version ?? ''} downloaded`);
       this.set({ status: 'downloaded', progress: undefined });
       this.notify('downloaded');
     });
@@ -299,6 +301,7 @@ export class Updater {
     }
     // Windows: silent, or the assisted NSIS installer stops on its "Who should this application be installed for?" page
     // with nothing saying why (DialCatz in the Windows VM, 2026-11-18); it opens the new version afterwards.
+    mainLog(`update: installing ${this.state.version} now (Restart now)`);
     void this.beforeInstall().catch(() => undefined).then(() => setImmediate(() => autoUpdater.quitAndInstall(process.platform === 'win32', true)));
   }
 
