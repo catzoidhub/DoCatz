@@ -1,4 +1,18 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { join } from 'node:path';
+
+/**
+ * Ends a child and, on Windows, everything it started. There `child.kill()` ends the process alone: a console program
+ * run without a window (wsl.exe, docker.exe) leaves its conhost.exe running. With WSL not answering, the engine relay
+ * and the 10-second polls left about 25 a minute, over 800 by the afternoon (Windows, 2026-12-07).
+ */
+export function killTree(child: ChildProcess): void {
+  if (process.platform !== 'win32' || child.pid === undefined) return void child.kill();
+  // Exited: its PID may belong to another process already. Not yet: Node still holds its handle, so the PID is its.
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const taskkill = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe');
+  spawn(taskkill, ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => child.kill());
+}
 
 /** One command's result. Never throws for a non-zero exit: `code` says it. */
 export interface RunResult {
@@ -41,8 +55,8 @@ export function run(cmd: string, args: string[], o: RunOptions = {}): Promise<Ru
       return finish({ code: 127, stdout: '', stderr: (e as Error).message });
     }
     o.onSpawn?.(child);
-    const timer = o.timeout ? setTimeout(() => child.kill(), o.timeout) : undefined;
-    o.signal?.addEventListener('abort', () => child.kill(), { once: true });
+    const timer = o.timeout ? setTimeout(() => killTree(child), o.timeout) : undefined;
+    o.signal?.addEventListener('abort', () => killTree(child), { once: true });
     const lines = (stream: 'stdout' | 'stderr') => {
       let buf = '';
       return (d: Buffer) => {

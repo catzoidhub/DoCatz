@@ -7,7 +7,7 @@ import type { EngineConfig, EngineGpu } from '@shared/types';
 import { wslRootfs } from '../components';
 import { fetchPinned } from '../download';
 import { docatzDir, ENGINE_PIPE } from '../paths';
-import { lastLine, run } from '../proc';
+import { killTree, lastLine, run } from '../proc';
 import { store } from '../store';
 import { cancelled, runAsAdminWin } from '../system';
 import type { Backend, BackendStatus, StepReporter } from './backend';
@@ -332,9 +332,13 @@ export class WslBackend implements Backend {
           // DoCatz's own client keeps its connections open between requests: they are not "someone using Docker".
           relayRequests(conn, p.stdin!, leave);
           p.stdout!.pipe(conn);
+          // Once: the connection's close, its error and wsl.exe's exit all come here.
+          let ended = false;
           const end = () => {
+            if (ended) return;
+            ended = true;
             conn.destroy();
-            p.kill();
+            killTree(p);
           };
           conn.on('close', end);
           conn.on('error', end);
