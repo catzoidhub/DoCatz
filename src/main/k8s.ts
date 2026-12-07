@@ -64,10 +64,37 @@ const portFree = (port: number): Promise<boolean> =>
   });
 
 /** Is a cluster running on this engine? (the idle sleep asks: its pods are hidden from the containers list) */
-export async function k8sRunning(): Promise<boolean> {
-  if (!cliInstalled()) return false;
-  const r = await run(dockerBin(), ['ps', '-q', '--filter', `name=^${K8S_NAME}$`], { env: { ...process.env, DOCKER_HOST: dockerHost() }, timeout: 15_000, cwd: '/' }).catch(() => null);
-  return !!r && r.code === 0 && r.stdout.trim().length > 0;
+/**
+ * One `docker ps` for the cluster at a time, and none while the engine does not answer (PR #1, Windows PC 2026-12-07):
+ * with WSL hung each 10-second poll waited out its timeout while the next one started, and every one left a process
+ * behind. A caller during a check gets that check's answer; after a check that timed out, the last answer stands for a
+ * while (30 s, doubling up to 5 min) before Docker is asked again.
+ */
+let k8sCheck: Promise<boolean> | null = null;
+let k8sLast = false;
+let k8sQuietUntil = 0;
+let k8sBackoff = 30_000;
+const K8S_CHECK_MS = 8_000;
+export function k8sRunning(): Promise<boolean> {
+  if (!cliInstalled()) return Promise.resolve(false);
+  if (k8sCheck) return k8sCheck;
+  if (Date.now() < k8sQuietUntil) return Promise.resolve(k8sLast);
+  const started = Date.now();
+  k8sCheck = run(dockerBin(), ['ps', '-q', '--filter', `name=^${K8S_NAME}$`], { env: { ...process.env, DOCKER_HOST: dockerHost() }, timeout: K8S_CHECK_MS, cwd: '/' })
+    .catch(() => null)
+    .then((r) => {
+      if (r?.code === 0) {
+        k8sLast = r.stdout.trim().length > 0;
+        k8sBackoff = 30_000;
+      } else if (Date.now() - started >= K8S_CHECK_MS - 500) {
+        // Timed out: the engine is not answering — wait before asking again.
+        k8sQuietUntil = Date.now() + k8sBackoff;
+        k8sBackoff = Math.min(k8sBackoff * 2, 5 * 60_000);
+      } else k8sLast = false; // answered "no" (engine stopped, no cluster)
+      return k8sLast;
+    })
+    .finally(() => (k8sCheck = null));
+  return k8sCheck;
 }
 
 const env = () => ({ ...process.env, DOCKER_HOST: dockerHost() });
@@ -530,9 +557,11 @@ export class K8s {
    * already taken on the computer is left out and named.
    */
   async syncPublished(): Promise<void> {
-    if (this.syncing || this.busy || !(await k8sRunning())) return;
+    if (this.syncing || this.busy) return;
+    // Taken before the first await: two ticks must never run this together.
     this.syncing = true;
     try {
+      if (!(await k8sRunning())) return;
       const r = await kubectl(['get', 'services', '-A', '-o', 'json'], 20_000);
       if (r.code !== 0) return;
       type Svc = { metadata: { name: string; namespace: string }; spec: { type: string; clusterIP?: string; ports?: { port: number; nodePort?: number; protocol?: string }[] }; status?: { loadBalancer?: { ingress?: unknown[] } } };

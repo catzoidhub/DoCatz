@@ -104,6 +104,9 @@ const GPU_SETUP = [
   '  rm -f /etc/cdi/nvidia.yaml /usr/local/bin/nvidia-cdi-hook',
   'fi',
 ].join('\n');
+/** At most this many relays at once; a request with no answer for this long counts as WSL hanging. */
+const MAX_RELAYS = 128;
+const RELAY_STALL_MS = 30_000;
 /** Whether DoCatz's distro has a sparse disk: 'sparse', 'refused' (WSL says unsafe) or 'unsupported' (older WSL). */
 const SPARSE_KEY = 'wslSparse';
 /** When DoCatz installed WSL: until Windows has restarted since, the engine waits for that restart. */
@@ -140,6 +143,11 @@ export class WslBackend implements Backend {
    * engine (a few seconds) before it is passed on, as docatz-vmm does on macOS.
    */
   private asleep = false;
+  /** wsl.exe … socat relays running now, and the ones whose request got no answer (see the relay). */
+  private relays = 0;
+  private stalled = new Map<() => void, number>();
+  private stalledUntil = 0;
+  private relayWarned = 0;
   private waking: Promise<void> | null = null;
   /** Docker connections through the pipe right now (the idle sleep waits while anyone but DoCatz uses it). */
   private connections = 0;
@@ -328,18 +336,53 @@ export class WslBackend implements Backend {
         conn.on('close', leave);
         const pass = () => {
           if (conn.destroyed) return;
+          // WSL not answering (see the stall below), or too many relays already: refused at once, rather than one more
+          // wsl.exe that hangs with the others (PR #1: 618 left behind in 33 minutes).
+          if (Date.now() < this.stalledUntil || this.relays >= MAX_RELAYS) {
+            if (Date.now() - this.relayWarned > 60_000) {
+              this.relayWarned = Date.now();
+              console.warn(Date.now() < this.stalledUntil ? 'engine relay: WSL is not answering, connections refused for a while' : `engine relay: ${this.relays} connections open, a new one refused`);
+            }
+            return void conn.destroy();
+          }
+          this.relays++;
           const p = spawn(WSL, ['-d', DISTRO, '-u', 'root', '--exec', 'socat', '-', 'UNIX-CONNECT:/var/run/docker.sock'], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
           // DoCatz's own client keeps its connections open between requests: they are not "someone using Docker".
           relayRequests(conn, p.stdin!, leave);
           p.stdout!.pipe(conn);
           // Once: the connection's close, its error and wsl.exe's exit all come here.
           let ended = false;
+          let watch: ReturnType<typeof setTimeout> | undefined;
           const end = () => {
             if (ended) return;
             ended = true;
+            clearTimeout(watch);
+            this.relays--;
+            this.stalled.delete(end);
             conn.destroy();
             killTree(p);
           };
+          // Docker answers within milliseconds, and streams (logs, events, exec, builds) send their headers at once: a
+          // request with no byte back after 30 s means WSL itself hangs. Two such within a minute: the relay stops for
+          // 30 s and the hanging ones end (their wsl.exe with them).
+          let answered = false;
+          p.stdout!.once('data', () => {
+            answered = true;
+            clearTimeout(watch);
+          });
+          conn.once('data', () => {
+            if (answered) return;
+            watch = setTimeout(() => {
+              if (answered || ended) return;
+              const now = Date.now();
+              this.stalled.set(end, now);
+              for (const [f, at] of this.stalled) if (now - at > 60_000) this.stalled.delete(f);
+              if (this.stalled.size < 2) return;
+              this.stalledUntil = now + 30_000;
+              console.warn(`engine relay: ${this.stalled.size} requests got no answer for 30 s, WSL is not answering: they end and new connections wait 30 s`);
+              for (const f of [...this.stalled.keys()]) f();
+            }, RELAY_STALL_MS);
+          });
           conn.on('close', end);
           conn.on('error', end);
           p.on('exit', end);
