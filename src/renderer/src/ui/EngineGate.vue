@@ -51,7 +51,9 @@ const choosing = computed(() => !!s.value && ['wsl', 'lima', 'lite'].includes(s.
       </div>
       <EngineChoice v-else-if="choosing" class="text-left" />
       <div v-else-if="s && !['unsupported', 'starting', 'stopping'].includes(s.status)" class="flex justify-center gap-2">
-        <button class="btn btn-primary btn-sm" @click="start">{{ noDocker ? (s.task?.error ? 'Try again' : 'Install Docker Engine') : s.status === 'missing' ? 'Set up and start' : s.task?.error ? 'Try again' : 'Start engine' }}</button>
+        <!-- WSL not answering: Start would not help; Restart WSL asks first (every distro stops) -->
+        <button v-if="s.hung" class="btn btn-primary btn-sm" @click="attempt(() => api.engineRestartWsl())">Restart WSL</button>
+        <button v-else class="btn btn-primary btn-sm" @click="start">{{ noDocker ? (s.task?.error ? 'Try again' : 'Install Docker Engine') : s.status === 'missing' ? 'Set up and start' : s.task?.error ? 'Try again' : 'Start engine' }}</button>
         <button class="btn btn-ghost btn-sm" @click="section = 'engine'">Engine settings</button>
       </div>
       <p v-if="noDocker && !s?.task" class="text-xs opacity-55">Or in a terminal: <span class="selectable font-mono">sudo apt install docker.io docker-compose-v2</span></p>
