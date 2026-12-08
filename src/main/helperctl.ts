@@ -238,6 +238,7 @@ export class RemoteEngine implements EngineLike {
   restart = () => this.call<void>('restart');
   compact = () => this.call<{ before: number; after: number }>('compact');
   installGpu = () => this.call<void>('installGpu');
+  restartWsl = () => this.call<void>('restartWsl');
   reset = (confirm: string) => this.call<void>('reset', confirm);
   configure = (patch: Partial<EngineConfig>) => this.call<EngineState>('configure', patch);
   cancel = () => void this.call('cancel').catch(() => undefined);

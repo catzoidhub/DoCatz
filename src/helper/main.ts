@@ -71,7 +71,7 @@ async function main(): Promise<void> {
     setTimeout(() => process.exit(0), 200);
   }
 
-  const engineMethods = new Set(['state', 'up', 'start', 'stop', 'restart', 'compact', 'installGpu', 'reset', 'configure', 'cancel', 'adopt', 'setupWsl', 'log', 'setContext', 'installCli', 'setPath']);
+  const engineMethods = new Set(['state', 'up', 'start', 'stop', 'restart', 'compact', 'installGpu', 'restartWsl', 'reset', 'configure', 'cancel', 'adopt', 'setupWsl', 'log', 'setContext', 'installCli', 'setPath']);
   async function handle(req: HelperRequest): Promise<unknown> {
     const [ns, m] = req.method.split('.', 2);
     const args = Array.isArray(req.args) ? req.args : [];

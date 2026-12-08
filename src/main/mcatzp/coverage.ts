@@ -90,6 +90,7 @@ export const MCATZP_COVERAGE: Record<keyof DoCatzApi, string> = {
   engineStop: 'tool: stop_engine',
   engineRestart: 'tool: restart_engine',
   engineGpuInstall: 'not a tool: a password prompt and a system package, the user starts it in DoCatz',
+  engineRestartWsl: 'never: stops every WSL distro on the PC; the user decides',
   engineCompact: 'not a tool: an administrator prompt on Windows, the user starts it in DoCatz',
   engineReset: 'tool: reset_engine',
   engineConfigure: 'tool: configure_engine',

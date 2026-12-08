@@ -709,6 +709,21 @@ function api(): DoCatzApi {
     engineStop: () => engine.stop(),
     engineRestart: () => engine.restart(),
     engineCompact: () => engine.compact(),
+    // WSL stopped answering (PR #1): `wsl --shutdown` is WSL-wide, so asked first, like "Use less memory for WSL".
+    engineRestartWsl: async () => {
+      if (process.platform !== 'win32') return false;
+      const r = await messageBox(win(), {
+        type: 'question',
+        buttons: ['Restart WSL', 'Cancel'],
+        defaultId: 0,
+        cancelId: 1,
+        message: 'Restart WSL?',
+        detail: 'WSL is not answering, so Docker requests get no answer. Restarting it stops every WSL distro on this PC — anything open in Ubuntu or another distro closes, and Docker Desktop’s engine too if it runs — then DoCatz starts its engine again and your containers that restart by themselves come back.',
+      });
+      if (r.response !== 0) return false;
+      await engine.restartWsl();
+      return true;
+    },
     engineGpuInstall: () => engine.installGpu(),
     engineReset: async (confirm) => {
       await engine.reset(confirm);

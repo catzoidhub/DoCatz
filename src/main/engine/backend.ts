@@ -21,6 +21,8 @@ export interface BackendStatus {
   prereqs?: EnginePrereqs;
   /** The GPU containers can use, when there is one. */
   gpu?: EngineGpu | null;
+  /** Windows: WSL stopped answering (Docker requests through the relay got no byte back); Restart WSL is offered. */
+  hung?: boolean;
 }
 
 /** A step of a setup / start, for the progress shown in the window. */
@@ -44,6 +46,10 @@ export interface Backend {
   trim?(): Promise<void>;
   /** Windows: shrinks the stopped distro's ext4.vhdx to what it holds (administrator: diskpart). */
   compact?(): Promise<void>;
+  /** Windows: `wsl --shutdown` (every distro on the PC), for a WSL that stopped answering; the engine starts again after. */
+  restartWsl?(): Promise<void>;
+  /** Set by the engine: the backend's own state changed between refreshes (WSL stopped or started answering). */
+  onChange?: () => void;
   /** Raises file events inside the VM for these folders (the mounts of the running containers). */
   watchMounts?(folders: string[]): void;
   /** Applies CPU / memory / disk / Rosetta to a stopped VM (some need a restart, the window says which). */

@@ -105,6 +105,10 @@ export class Engine {
   /** Docker answers now (after a start, or found running at launch). */
   onUp: () => void = () => undefined;
 
+  constructor() {
+    this.backend.onChange = () => void this.changed();
+  }
+
   config(): EngineConfig {
     return engineConfig();
   }
@@ -163,6 +167,7 @@ export class Engine {
       needs: b.needs ?? null,
       prereqs: b.prereqs ?? null,
       gpu: b.gpu ?? null,
+      hung: b.hung ?? false,
       config: c,
       pending: b.status === 'running' || b.status === 'stopped' ? pending : [],
       host,
@@ -317,6 +322,26 @@ export class Engine {
       if (wasUp) void this.start().catch(() => undefined);
     }
     return { before, after: disk() };
+  }
+
+  /**
+   * Windows: WSL stopped answering (the relay saw it). `wsl --shutdown` ends every distro and WSL's VM, then the engine
+   * starts again. Asked for in a dialog first (index.ts): other distros close too.
+   */
+  async restartWsl(): Promise<void> {
+    if (!this.backend.restartWsl) throw new Error('Restarting WSL is for Windows');
+    if (this.busy) throw new Error('The engine is busy: try again when it has finished');
+    this.busy = 'stopping';
+    void this.changed();
+    try {
+      await this.backend.restartWsl();
+    } finally {
+      this.busy = null;
+      void this.changed();
+    }
+    // WSL's service takes a few seconds to be gone before a new VM can start.
+    await new Promise((r) => setTimeout(r, 5000));
+    await this.start();
   }
 
   /** Linux: the GPU's container toolkit (one password); Docker Engine restarts with its `nvidia` driver. */

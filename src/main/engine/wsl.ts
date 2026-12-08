@@ -148,6 +148,24 @@ export class WslBackend implements Backend {
   private stalled = new Map<() => void, number>();
   private stalledUntil = 0;
   private relayWarned = 0;
+  /**
+   * When WSL stopped answering (two relayed requests with no byte back): the page says so and offers Restart WSL.
+   * Cleared by the first request that is answered again, or by Restart WSL. Meanwhile status() asks wsl.exe nothing,
+   * since every wsl.exe call would hang too (PR #1).
+   */
+  private hungSince = 0;
+  /** A /_ping through a fresh wsl.exe, before requests are taken as hung (one at a time). */
+  private probing = false;
+  /** What status() last found WSL stands on: shown again while WSL hangs, when it is not asked. */
+  private prereqs: BackendStatus['prereqs'] = { virtualization: null, wsl: true, wslInstalled: true };
+  onChange?: () => void;
+
+  private setHung(on: boolean): void {
+    if (on === !!this.hungSince) return;
+    this.hungSince = on ? Date.now() : 0;
+    console.warn(on ? 'engine: WSL is not answering; Engine offers Restart WSL' : 'engine: WSL answers again');
+    this.onChange?.();
+  }
   private waking: Promise<void> | null = null;
   /** Docker connections through the pipe right now (the idle sleep waits while anyone but DoCatz uses it). */
   private connections = 0;
@@ -215,6 +233,7 @@ export class WslBackend implements Backend {
   async status(): Promise<BackendStatus> {
     const manager = 'WSL 2';
     if (process.platform !== 'win32') return { status: 'unsupported', message: 'WSL runs the engine on Windows only', manager, dir: '', running: null };
+    if (this.hungSince) return { status: 'error', message: 'WSL is not answering: Docker requests get no answer, and DoCatz holds new ones back so they do not pile up. It may come back by itself; Restart WSL stops every WSL distro on this PC and starts the engine again.', manager, dir: distroDir(), running: null, prereqs: this.prereqs, gpu: this.gpu, hung: true };
     const [st, virtualization] = await Promise.all([existsSync(WSL) ? wsl(['--status']) : null, virtualizationOn()]);
     // `wsl --status` answers 0 also when WSL 2 cannot start a VM ("virtualization is not enabled"): its words say so.
     const vmOff = !!st && /WSL ?2 is unable to start|virtuali[sz]ation is not enabled|HCS_E_HYPERV_NOT_INSTALLED/i.test(text(`${st.stdout}\n${st.stderr}`));
@@ -227,6 +246,7 @@ export class WslBackend implements Backend {
       return notReady('The engine runs on WSL 2, which is not on this PC yet. Install WSL sets it up: Windows asks for administrator approval once, then for a restart.', 'install-wsl', false);
     }
     const prereqs = { virtualization, wsl: true, wslInstalled: true };
+    this.prereqs = prereqs;
     if (!(await this.distroExists())) return { status: 'missing', message: 'No engine yet — Start sets it up.', manager, dir: distroDir(), running: null, prereqs };
     if (this.asleep && this.relay) return { status: 'sleeping', message: 'Asleep after a while with nothing running, its memory back with Windows; it wakes in a few seconds when something uses Docker.', manager, dir: distroDir(), running: null, prereqs, gpu: this.gpu };
     const up = this.daemon !== null && this.daemon.exitCode === null && this.relay !== null;
@@ -369,6 +389,7 @@ export class WslBackend implements Backend {
           p.stdout!.once('data', () => {
             answered = true;
             clearTimeout(watch);
+            this.setHung(false);
           });
           conn.once('data', () => {
             if (answered) return;
@@ -377,10 +398,18 @@ export class WslBackend implements Backend {
               const now = Date.now();
               this.stalled.set(end, now);
               for (const [f, at] of this.stalled) if (now - at > 60_000) this.stalled.delete(f);
-              if (this.stalled.size < 2) return;
-              this.stalledUntil = now + 30_000;
-              console.warn(`engine relay: ${this.stalled.size} requests got no answer for 30 s, WSL is not answering: they end and new connections wait 30 s`);
-              for (const f of [...this.stalled.keys()]) f();
+              if (this.stalled.size < 2 || this.probing) return;
+              // Some requests are slow with nothing to say until done (a stop with a long grace period, a big prune or
+              // system df): Docker still answers a /_ping then, and those requests go on.
+              this.probing = true;
+              void this.answers().then((ok) => {
+                this.probing = false;
+                if (ok) return void this.stalled.clear();
+                this.stalledUntil = Date.now() + 30_000;
+                console.warn(`engine relay: ${this.stalled.size === 1 ? 'a request' : `${this.stalled.size} requests`} got no answer for 30 s and Docker's /_ping none for 10 s, WSL is not answering: they end and new connections wait 30 s`);
+                this.setHung(true);
+                for (const f of [...this.stalled.keys()]) f();
+              });
             }, RELAY_STALL_MS);
           });
           conn.on('close', end);
@@ -502,6 +531,29 @@ export class WslBackend implements Backend {
     this.daemon?.kill();
     this.daemon = null;
     await wsl(['--terminate', DISTRO]);
+  }
+
+  /** Does Docker answer a /_ping within 10 s, through a wsl.exe of its own (as the relay's)? */
+  private async answers(): Promise<boolean> {
+    const r = await inDistro(`printf 'GET /_ping HTTP/1.0\\r\\n\\r\\n' | socat - UNIX-CONNECT:/var/run/docker.sock`, { timeout: 10_000 }).catch(() => null);
+    return !!r && /\bOK\b/.test(r.stdout);
+  }
+
+  /**
+   * WSL stopped answering: `wsl --shutdown` ends every distro and WSL's VM (asked for first, index.ts). The relay and
+   * our dockerd's wsl.exe go with their whole tree; the engine's start brings both back.
+   */
+  async restartWsl(): Promise<void> {
+    this.relay?.close();
+    this.relay = null;
+    this.asleep = false;
+    if (this.daemon) killTree(this.daemon);
+    this.daemon = null;
+    const r = await wsl(['--shutdown'], { timeout: 60_000 });
+    this.stalled.clear();
+    this.stalledUntil = 0;
+    this.setHung(false);
+    if (r.code !== 0) throw new Error(`WSL did not stop${r.stderr || r.stdout ? `: ${wslError(r.stderr || r.stdout)}` : ' within a minute'}. Restart Windows to bring it back, then open DoCatz again.`);
   }
 
   async reset(): Promise<void> {

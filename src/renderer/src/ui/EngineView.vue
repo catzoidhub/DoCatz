@@ -71,6 +71,13 @@ async function run(name: string, fn: () => Promise<unknown>, done?: string) {
   await attempt(fn, done);
   busy.value = '';
 }
+/** Windows: WSL stopped answering — asked first in a dialog (main), then WSL restarts and the engine starts again. */
+async function restartWsl() {
+  busy.value = 'wsl';
+  const r = await attempt(() => api.engineRestartWsl());
+  busy.value = '';
+  if (r) notify('success', 'WSL restarted and the engine is running again');
+}
 /** Windows (TODO #5): the disk compacted — what it went from and to. */
 const compacted = ref('');
 async function compact() {
@@ -165,7 +172,7 @@ const copy = (t: string) => {
                 <button class="btn btn-sm" :disabled="!!busy" @click="run('restart', () => api.engineRestart())"><span v-if="busy === 'restart'" class="loading loading-spinner loading-xs" />Restart</button>
                 <button class="btn btn-sm" :disabled="!!busy" @click="run('stop', () => api.engineStop())"><span v-if="busy === 'stop'" class="loading loading-spinner loading-xs" />Stop</button>
               </template>
-              <button v-else-if="!['unsupported', 'starting', 'stopping'].includes(s.status) && (!s.task || s.task.error)" class="btn btn-primary btn-sm" @click="run('start', () => api.engineStart())">{{ s.status === 'missing' ? (isSystem ? 'Install Docker Engine' : 'Set up and start') : s.task?.error ? 'Try again' : 'Start' }}</button>
+              <button v-else-if="!s.hung && !['unsupported', 'starting', 'stopping'].includes(s.status) && (!s.task || s.task.error)" class="btn btn-primary btn-sm" @click="run('start', () => api.engineStart())">{{ s.status === 'missing' ? (isSystem ? 'Install Docker Engine' : 'Set up and start') : s.task?.error ? 'Try again' : 'Start' }}</button>
               <button v-else-if="s.task && !s.task.error && !wslTask" class="btn btn-ghost btn-sm" @click="api.engineCancel()">Cancel</button>
             </div>
             <!-- GPU for containers: Windows' NVIDIA through WSL; Linux's through its container toolkit (set up here) -->
@@ -180,6 +187,12 @@ const copy = (t: string) => {
             </div>
             <!-- WSL's own install shows in the card above -->
             <p v-if="s.needs" class="text-sm opacity-70">The engine starts once WSL is ready (above).</p>
+            <!-- WSL stopped answering (PR #1): the relay holds requests back; Restart WSL asks first (every distro stops) -->
+            <div v-else-if="s.hung" role="alert" class="alert alert-error alert-soft text-sm">
+              <CatMood mood="error" class="-my-1 size-8 shrink-0" />
+              <span class="selectable">{{ s.message }}</span>
+              <button class="btn btn-sm" :disabled="!!busy" @click="restartWsl"><span v-if="busy === 'wsl'" class="loading loading-spinner loading-xs" />Restart WSL</button>
+            </div>
             <p v-else-if="s.message && s.status !== 'running'" class="text-sm opacity-70">{{ s.message }}</p>
             <TaskSteps v-if="s.task && !wslTask" :task="s.task" />
             <div v-if="s.task?.error && !wslTask" role="alert" class="alert alert-error alert-soft text-sm">
